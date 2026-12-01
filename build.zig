@@ -68,7 +68,7 @@ fn sundials_add_compile_options(
 fn sundials_add_library(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     name: []const u8,
     sources: []const []const u8,
     config_header: *std.Build.Step.ConfigHeader,
@@ -102,7 +102,7 @@ fn sundials_add_library(
 fn sundials_add_executable(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     name: []const u8,
     sources: []const []const u8,
     config_header: *std.Build.Step.ConfigHeader,
@@ -129,7 +129,7 @@ fn sundials_add_executable(
 fn sundials_add_zig_executable(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     name: []const u8,
     root_source_file: []const u8,
     config_header: *std.Build.Step.ConfigHeader,
@@ -156,7 +156,7 @@ fn sundials_add_zig_executable(
 fn create_arkode_c_module(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     config_header: *std.Build.Step.ConfigHeader,
 ) *std.Build.Module {
     const translate_c = b.addTranslateC(.{
@@ -180,7 +180,7 @@ fn appendConfigDefine(allocator: std.mem.Allocator, builder: *std.ArrayList(u8),
 fn configHeader(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     features: SundialsFeatures,
 ) !*std.Build.Step.ConfigHeader {
     _ = target;
@@ -364,7 +364,7 @@ pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const log_level_str = if (optimize == .Debug) "Debug" else "Error";
+    const log_level_str = if (optimize == .debug) "Debug" else "Error";
     kompute_dep = b.dependency("kompute", .{
         .target = target,
         .optimize = optimize,
@@ -632,7 +632,7 @@ const SundialsRunTarget = struct {
 fn build_benchmarks(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     config_header: *std.Build.Step.ConfigHeader,
     arkode: *std.Build.Step.Compile,
     sundials_exes: *std.ArrayList(*std.Build.Step.Compile),
@@ -682,7 +682,7 @@ fn build_benchmarks(
         for (benchmark.run_infos) |run_info| {
             const run_benchmark = b.addRunArtifact(exe);
             run_benchmark.addArgs(run_info);
-            run_benchmark.setCwd(.{ .cwd_relative = b.getInstallPath(.prefix, "") });
+            run_benchmark.setCwd(b.graph.path(.install_prefix, ""));
             run_benchmarks.dependOn(&run_benchmark.step);
         }
     }
@@ -691,7 +691,7 @@ fn build_benchmarks(
 fn build_examples(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     features: SundialsFeatures,
     config_header: *std.Build.Step.ConfigHeader,
     arkode: *std.Build.Step.Compile,
@@ -1153,7 +1153,7 @@ fn build_examples(
         for (arkode_example.run_infos) |run_info| {
             const run_example = b.addRunArtifact(exe);
             run_example.addArgs(run_info);
-            run_example.setCwd(.{ .cwd_relative = b.getInstallPath(.prefix, "") });
+            run_example.setCwd(b.graph.path(.install_prefix, ""));
             run_examples.dependOn(&run_example.step);
         }
     }
@@ -1162,7 +1162,7 @@ fn build_examples(
 fn build_unit_tests(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.builtin.Optimize,
     features: SundialsFeatures,
     config_header: *std.Build.Step.ConfigHeader,
     arkode: *std.Build.Step.Compile,
@@ -1909,7 +1909,7 @@ fn build_unit_tests(
         for (unit_test.run_infos) |run_info| {
             const run_unit_test = b.addRunArtifact(exe);
             run_unit_test.addArgs(run_info);
-            run_unit_test.setCwd(.{ .cwd_relative = b.getInstallPath(.prefix, "") });
+            run_unit_test.setCwd(b.graph.path(.install_prefix, ""));
             run_unit_tests.dependOn(&run_unit_test.step);
         }
     }
@@ -1929,6 +1929,6 @@ fn build_unit_tests(
     );
     b.installArtifact(test_nvector_complex);
     const run_test_nvector_complex = b.addRunArtifact(test_nvector_complex);
-    run_test_nvector_complex.setCwd(.{ .cwd_relative = b.getInstallPath(.prefix, "") });
+    run_test_nvector_complex.setCwd(b.graph.path(.install_prefix, ""));
     run_unit_tests.dependOn(&run_test_nvector_complex.step);
 }

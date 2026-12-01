@@ -9,7 +9,7 @@ on:
     - cron: '0 13 * * *' # run at UTC 1 pm
 
 env:
-  ZIG_VERSION: 0.16.0
+  ZIG_VERSION: 0.17.1
   SLANG_VERSION: 2025.23.1
 
 jobs:
@@ -18,9 +18,9 @@ jobs:
       matrix:
         include:
           - target: 'native'
-            optimizaton: 'Debug'
+            optimizaton: 'debug'
           - target: 'native'
-            optimizaton: 'ReleaseSafe'
+            optimizaton: 'safe'
 
     runs-on: ubuntu-latest
 

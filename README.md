@@ -27,6 +27,14 @@ nonlinear solver APIs used across SUNDIALS packages.
 
 ## Installation ##
 
+Requires Zig 0.17.1, Slang's `slangc` shader compiler on `PATH`, and Vulkan
+development headers and loader. Dependencies are fetched from the source
+archives pinned by commit and package hash in `build.zig.zon`.
+
+Build with `zig build -Doptimize=safe`. The `examples`, `test`, `benchmarks`, and
+`cdb` steps run examples, tests, benchmarks, and generate `compile_commands.json`,
+respectively.
+
 Add the dependency in your `build.zig.zon`:
 
 ```
