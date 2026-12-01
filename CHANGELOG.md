@@ -1,5 +1,11 @@
 # SUNDIALS Changelog
 
+This upstream changelog is retained from the standalone ARKODE 6.5.0 archive.
+Its headings describe the corresponding SUNDIALS suite releases (7.5.0 for
+ARKODE 6.5.0). The local Zig package follows ARKODE's version numbering; see
+[upstream provenance](README.md#upstream-provenance) for the verified source
+baseline and downstream changes.
+
 ## Changes to SUNDIALS in release 7.5.0
 
 ### Major Features

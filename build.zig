@@ -218,9 +218,10 @@ fn configHeader(
         .include_path = "sundials/sundials_config.h",
     }, .{
         .SUNDIALS_DEPRECATED_MSG_MACRO = "__attribute__ ((__deprecated__(msg)))",
+        // Shared library version from the standalone ARKODE 6.5.0 archive.
         .PACKAGE_VERSION_MAJOR = 7,
-        .PACKAGE_VERSION_MINOR = 2,
-        .PACKAGE_VERSION_PATCH = 1,
+        .PACKAGE_VERSION_MINOR = 5,
+        .PACKAGE_VERSION_PATCH = 0,
         .PACKAGE_VERSION_LABEL = "",
         .PACKAGE_VERSION = "7.5.0",
         .SUNDIALS_GIT_VERSION = "",
