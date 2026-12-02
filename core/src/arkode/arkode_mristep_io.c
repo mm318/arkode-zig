@@ -3,7 +3,7 @@
  *                Daniel R. Reynolds @ UMBC
  * -----------------------------------------------------------------------------
  * SUNDIALS Copyright Start
- * Copyright (c) 2025, Lawrence Livermore National Security,
+ * Copyright (c) 2025-2026, Lawrence Livermore National Security,
  * University of Maryland Baltimore County, and the SUNDIALS contributors.
  * Copyright (c) 2013-2025, Lawrence Livermore National Security
  * and Southern Methodist University.
@@ -125,7 +125,7 @@ int MRIStepSetPostInnerFn(void* arkode_mem, MRIStepPostInnerFn postfn)
   retval = mriStep_AccessARKODEStepMem(arkode_mem, __func__, &ark_mem, &step_mem);
   if (retval != ARK_SUCCESS) { return (retval); }
 
-  /* Set pre inner evolve function */
+  /* Set post inner evolve function */
   step_mem->post_inner_evolve = postfn;
 
   return (ARK_SUCCESS);
@@ -336,11 +336,19 @@ int mriStep_SetUserData(ARKodeMem ark_mem, void* user_data)
   retval = mriStep_AccessStepMem(ark_mem, __func__, &step_mem);
   if (retval != ARK_SUCCESS) { return (retval); }
 
-  /* set user data in ARKODELS mem */
-  if (step_mem->lmem != NULL)
+  /* set user data in ARKLS mem */
+  if (step_mem->lmem)
   {
     retval = arkLSSetUserData(ark_mem, user_data);
     if (retval != ARKLS_SUCCESS) { return (retval); }
+  }
+
+  /* if MRIStep implements an ExtSTS method, pass the
+     user_data pointer to the inner LSRKStep integrator */
+  if (step_mem->extsts_method)
+  {
+    retval = ARKodeSetUserData(step_mem->stepper->content, user_data);
+    if (retval != ARK_SUCCESS) { return (retval); }
   }
 
   return (ARK_SUCCESS);
@@ -377,7 +385,8 @@ int mriStep_SetDefaults(ARKodeMem ark_mem)
   step_mem->dgmax          = DGMAX;  /* max gamma change to recompute J or P */
   step_mem->msbp           = MSBP;   /* max steps between updating J or P */
   step_mem->stages         = 0;      /* no stages */
-  step_mem->istage         = 0;      /* current stage index */
+  step_mem->istage         = 0;      /* implicit solver stage index */
+  step_mem->cur_stage      = 0;      /* current stage index */
   step_mem->jcur           = SUNFALSE;
   step_mem->convfail       = ARK_NO_FAILURES;
   step_mem->stage_predict  = NULL; /* no user-supplied stage predictor */
@@ -824,6 +833,26 @@ int mriStep_GetNonlinSolvStats(ARKodeMem ark_mem, long int* nniters,
 
   *nniters = step_mem->nls_iters;
   *nnfails = step_mem->nls_fails;
+
+  return (ARK_SUCCESS);
+}
+
+/*---------------------------------------------------------------
+  mriStep_GetStageIndex:
+
+  Returns the current stage index and number of stages
+  ---------------------------------------------------------------*/
+int mriStep_GetStageIndex(ARKodeMem ark_mem, int* stage, int* max_stages)
+{
+  ARKodeMRIStepMem step_mem;
+  int retval;
+
+  /* access ARKodeMRIStepMem structure */
+  retval = mriStep_AccessStepMem(ark_mem, __func__, &step_mem);
+  if (retval != ARK_SUCCESS) { return (retval); }
+
+  *stage      = step_mem->cur_stage;
+  *max_stages = step_mem->stages;
 
   return (ARK_SUCCESS);
 }

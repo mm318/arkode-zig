@@ -88,6 +88,7 @@
 
 #include <sunnonlinsol/sunnonlinsol_fixedpoint.h>
 #include <sunnonlinsol/sunnonlinsol_newton.h>
+#include <sunnonlinsol/sunnonlinsol_auto.h>
 
 #ifdef __cplusplus
 #include <sundials/sundials_base.hpp>

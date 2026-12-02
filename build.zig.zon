@@ -1,9 +1,9 @@
 .{
     .name = .arkode_zig,
 
-    // Standalone ARKODE release, verified against arkode-6.5.0.tar.gz.
-    // Its shared SUNDIALS infrastructure is version 7.5.0.
-    .version = "6.5.0",
+    // Standalone ARKODE release, verified against arkode-6.9.0.tar.gz.
+    // Its shared SUNDIALS infrastructure is version 7.9.0.
+    .version = "6.9.0",
     .minimum_zig_version = "0.17.1",
 
     .dependencies = .{

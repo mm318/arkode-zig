@@ -434,18 +434,12 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     GroupMemoryBarrierWithGroupSync();
 
     // Reduction in shared memory
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ sdata[tid] += sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ sdata[tid] += sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ sdata[tid] += sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    // Warp-level reduction (Vulkan/SPIR-V requires explicit sync for correctness)
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ sdata[tid] += sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ sdata[tid] += sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ sdata[tid] += sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ sdata[tid] += sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ sdata[tid] += sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ sdata[tid] += sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            sdata[tid] += sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     // Thread 0 writes this workgroup's partial sum
@@ -503,17 +497,12 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     GroupMemoryBarrierWithGroupSync();
 
     // Reduction in shared memory using max
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ if (sdata[tid + 256] > sdata[tid]) sdata[tid] = sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ if (sdata[tid + 128] > sdata[tid]) sdata[tid] = sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ if (sdata[tid + 64] > sdata[tid]) sdata[tid] = sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ if (sdata[tid + 32] > sdata[tid]) sdata[tid] = sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ if (sdata[tid + 16] > sdata[tid]) sdata[tid] = sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ if (sdata[tid + 8] > sdata[tid]) sdata[tid] = sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ if (sdata[tid + 4] > sdata[tid]) sdata[tid] = sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ if (sdata[tid + 2] > sdata[tid]) sdata[tid] = sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ if (sdata[tid + 1] > sdata[tid]) sdata[tid] = sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            if (sdata[tid + stride] > sdata[tid]) sdata[tid] = sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     if (tid == 0) {{
@@ -574,17 +563,12 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     sdata[tid] = sum;
     GroupMemoryBarrierWithGroupSync();
 
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ sdata[tid] += sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ sdata[tid] += sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ sdata[tid] += sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ sdata[tid] += sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ sdata[tid] += sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ sdata[tid] += sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ sdata[tid] += sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ sdata[tid] += sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ sdata[tid] += sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            sdata[tid] += sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     if (tid == 0) {{
@@ -645,17 +629,12 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     sdata[tid] = minVal;
     GroupMemoryBarrierWithGroupSync();
 
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ if (sdata[tid + 256] < sdata[tid]) sdata[tid] = sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ if (sdata[tid + 128] < sdata[tid]) sdata[tid] = sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ if (sdata[tid + 64] < sdata[tid]) sdata[tid] = sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ if (sdata[tid + 32] < sdata[tid]) sdata[tid] = sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ if (sdata[tid + 16] < sdata[tid]) sdata[tid] = sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ if (sdata[tid + 8] < sdata[tid]) sdata[tid] = sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ if (sdata[tid + 4] < sdata[tid]) sdata[tid] = sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ if (sdata[tid + 2] < sdata[tid]) sdata[tid] = sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ if (sdata[tid + 1] < sdata[tid]) sdata[tid] = sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            if (sdata[tid + stride] < sdata[tid]) sdata[tid] = sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     if (tid == 0) {{
@@ -924,17 +903,12 @@ void main(uint3 gtid : SV_GroupThreadID)
     GroupMemoryBarrierWithGroupSync();
 
     // Reduction using max
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ if (sdata[tid + 256] > sdata[tid]) sdata[tid] = sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ if (sdata[tid + 128] > sdata[tid]) sdata[tid] = sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ if (sdata[tid + 64] > sdata[tid]) sdata[tid] = sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ if (sdata[tid + 32] > sdata[tid]) sdata[tid] = sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ if (sdata[tid + 16] > sdata[tid]) sdata[tid] = sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ if (sdata[tid + 8] > sdata[tid]) sdata[tid] = sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ if (sdata[tid + 4] > sdata[tid]) sdata[tid] = sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ if (sdata[tid + 2] > sdata[tid]) sdata[tid] = sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ if (sdata[tid + 1] > sdata[tid]) sdata[tid] = sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            if (sdata[tid + stride] > sdata[tid]) sdata[tid] = sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     if (tid == 0) {{
@@ -986,17 +960,12 @@ void main(uint3 gtid : SV_GroupThreadID)
     sdata[tid] = minVal;
     GroupMemoryBarrierWithGroupSync();
 
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ if (sdata[tid + 256] < sdata[tid]) sdata[tid] = sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ if (sdata[tid + 128] < sdata[tid]) sdata[tid] = sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ if (sdata[tid + 64] < sdata[tid]) sdata[tid] = sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ if (sdata[tid + 32] < sdata[tid]) sdata[tid] = sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ if (sdata[tid + 16] < sdata[tid]) sdata[tid] = sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ if (sdata[tid + 8] < sdata[tid]) sdata[tid] = sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ if (sdata[tid + 4] < sdata[tid]) sdata[tid] = sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ if (sdata[tid + 2] < sdata[tid]) sdata[tid] = sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ if (sdata[tid + 1] < sdata[tid]) sdata[tid] = sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            if (sdata[tid + stride] < sdata[tid]) sdata[tid] = sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     if (tid == 0) {{
@@ -1049,17 +1018,12 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID)
     GroupMemoryBarrierWithGroupSync();
 
     // Reduction in shared memory
-    if (LOCAL_SIZE_X >= 512) {{ if (tid < 256) {{ sdata[tid] += sdata[tid + 256]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 256) {{ if (tid < 128) {{ sdata[tid] += sdata[tid + 128]; }} GroupMemoryBarrierWithGroupSync(); }}
-    if (LOCAL_SIZE_X >= 128) {{ if (tid < 64) {{ sdata[tid] += sdata[tid + 64]; }} GroupMemoryBarrierWithGroupSync(); }}
-
-    if (tid < 32) {{
-        if (LOCAL_SIZE_X >= 64) {{ sdata[tid] += sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 32) {{ sdata[tid] += sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 16) {{ sdata[tid] += sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 8) {{ sdata[tid] += sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 4) {{ sdata[tid] += sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }}
-        if (LOCAL_SIZE_X >= 2) {{ sdata[tid] += sdata[tid + 1]; }}
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {{
+        if (tid < stride) {{
+            sdata[tid] += sdata[tid + stride];
+        }}
+        GroupMemoryBarrierWithGroupSync();
     }}
 
     // Thread 0 writes final result
@@ -1106,17 +1070,12 @@ void main(uint3 gtid : SV_GroupThreadID)
     sdata[tid] = val;
     GroupMemoryBarrierWithGroupSync();
 
-    if (LOCAL_SIZE_X >= 512) { if (tid < 256) { sdata[tid] |= sdata[tid + 256]; } GroupMemoryBarrierWithGroupSync(); }
-    if (LOCAL_SIZE_X >= 256) { if (tid < 128) { sdata[tid] |= sdata[tid + 128]; } GroupMemoryBarrierWithGroupSync(); }
-    if (LOCAL_SIZE_X >= 128) { if (tid < 64) { sdata[tid] |= sdata[tid + 64]; } GroupMemoryBarrierWithGroupSync(); }
-
-    if (tid < 32) {
-        if (LOCAL_SIZE_X >= 64) { sdata[tid] |= sdata[tid + 32]; GroupMemoryBarrierWithGroupSync(); }
-        if (LOCAL_SIZE_X >= 32) { sdata[tid] |= sdata[tid + 16]; GroupMemoryBarrierWithGroupSync(); }
-        if (LOCAL_SIZE_X >= 16) { sdata[tid] |= sdata[tid + 8]; GroupMemoryBarrierWithGroupSync(); }
-        if (LOCAL_SIZE_X >= 8) { sdata[tid] |= sdata[tid + 4]; GroupMemoryBarrierWithGroupSync(); }
-        if (LOCAL_SIZE_X >= 4) { sdata[tid] |= sdata[tid + 2]; GroupMemoryBarrierWithGroupSync(); }
-        if (LOCAL_SIZE_X >= 2) { sdata[tid] |= sdata[tid + 1]; }
+    // All invocations must participate in every workgroup barrier.
+    for (uint stride = LOCAL_SIZE_X / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            sdata[tid] |= sdata[tid + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
 
     if (tid == 0) {

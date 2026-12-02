@@ -3,7 +3,7 @@
  * Programmer(s): Cody Balos @ LLNL
  * ----------------------------------------------------------------------------
  * SUNDIALS Copyright Start
- * Copyright (c) 2025, Lawrence Livermore National Security,
+ * Copyright (c) 2025-2026, Lawrence Livermore National Security,
  * University of Maryland Baltimore County, and the SUNDIALS contributors.
  * Copyright (c) 2013-2025, Lawrence Livermore National Security
  * and Southern Methodist University.
@@ -24,7 +24,16 @@
 
 #include <stdio.h>
 #include <sundials/sundials_matrix.h>
+
+#if defined(SUNDIALS_DOUBLE_PRECISION)
 #include <superlu_ddefs.h>
+#define pxgsmv_comm_t pdgsmv_comm_t
+#elif defined(SUNDIALS_SINGLE_PRECISION)
+#include <superlu_sdefs.h>
+#define pxgsmv_comm_t psgsmv_comm_t
+#else
+#error "Incompatible sunrealtype for SuperLU_DIST"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,7 +50,7 @@ struct _SUNMatrixContent_SLUNRloc
   sunbooleantype own_data;
   gridinfo_t* grid;
   sunindextype* row_to_proc;
-  pdgsmv_comm_t* gsmv_comm;
+  pxgsmv_comm_t* gsmv_comm;
   SuperMatrix* A_super;
   SuperMatrix* ACS_super;
 };

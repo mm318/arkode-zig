@@ -3,7 +3,7 @@
  *                Daniel R. Reynolds @ UMBC
  * ---------------------------------------------------------------------------
  * SUNDIALS Copyright Start
- * Copyright (c) 2025, Lawrence Livermore National Security,
+ * Copyright (c) 2025-2026, Lawrence Livermore National Security,
  * University of Maryland Baltimore County, and the SUNDIALS contributors.
  * Copyright (c) 2013-2025, Lawrence Livermore National Security
  * and Southern Methodist University.
@@ -850,12 +850,18 @@ int mriStepCoupling_GetStageType(MRIStepCoupling MRIC, int is)
   }
   if (Gdiag)
   { /* DIRK */
-    if (cdiff) { /* Fast */ return (MRISTAGE_DIRK_FAST); }
+    if (cdiff)
+    { /* Fast */
+      return (MRISTAGE_DIRK_FAST);
+    }
     else { return (MRISTAGE_DIRK_NOFAST); }
   }
   else
   { /* ERK */
-    if (cdiff) { /* Fast */ return (MRISTAGE_ERK_FAST); }
+    if (cdiff)
+    { /* Fast */
+      return (MRISTAGE_ERK_FAST);
+    }
     else { return (MRISTAGE_ERK_NOFAST); }
   }
 }

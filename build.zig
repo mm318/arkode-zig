@@ -202,6 +202,7 @@ fn configHeader(
     appendConfigDefine(b.allocator, &config_builds, "SUNDIALS_SUNLINSOL_SPTFQMR");
     appendConfigDefine(b.allocator, &config_builds, "SUNDIALS_SUNNONLINSOL_NEWTON");
     appendConfigDefine(b.allocator, &config_builds, "SUNDIALS_SUNNONLINSOL_FIXEDPOINT");
+    appendConfigDefine(b.allocator, &config_builds, "SUNDIALS_SUNNONLINSOL_AUTO");
     if (features.with_klu) {
         appendConfigDefine(b.allocator, &config_builds, "SUNDIALS_SUNLINSOL_KLU");
     }
@@ -218,12 +219,12 @@ fn configHeader(
         .include_path = "sundials/sundials_config.h",
     }, .{
         .SUNDIALS_DEPRECATED_MSG_MACRO = "__attribute__ ((__deprecated__(msg)))",
-        // Shared library version from the standalone ARKODE 6.5.0 archive.
+        // Shared library version from the standalone ARKODE 6.9.0 archive.
         .PACKAGE_VERSION_MAJOR = 7,
-        .PACKAGE_VERSION_MINOR = 5,
+        .PACKAGE_VERSION_MINOR = 9,
         .PACKAGE_VERSION_PATCH = 0,
         .PACKAGE_VERSION_LABEL = "",
-        .PACKAGE_VERSION = "7.5.0",
+        .PACKAGE_VERSION = "7.9.0",
         .SUNDIALS_GIT_VERSION = "",
         .SUNDIALS_C_COMPILER_HAS_BUILTIN_EXPECT = 1,
         // .SUNDIALS_C_COMPILER_HAS_ATTRIBUTE_ASSUME = 0,
@@ -235,9 +236,9 @@ fn configHeader(
         .SUNDIALS_CINDEX_TYPE = "int64_t",
         .SUNDIALS_COUNTER_TYPE = "long int",
         .SUNDIALS_HAVE_POSIX_TIMERS = 1,
-        // .SUNDIALS_BUILD_PACKAGE_FUSED_KERNELS=0,
-        // .SUNDIALS_BUILD_WITH_MONITORING=0,
-        // .SUNDIALS_BUILD_WITH_PROFILING=0,
+        // .SUNDIALS_ENABLE_PACKAGE_FUSED_KERNELS=0,
+        // .SUNDIALS_ENABLE_MONITORING=0,
+        // .SUNDIALS_ENABLE_PROFILING=0,
         // .SUNDIALS_ENABLE_ERROR_CHECKS=0,
         .SUNDIALS_LOGGING_LEVEL = 2,
         .CMAKE_C_COMPILER_ID = "zig",
@@ -484,6 +485,10 @@ pub fn build(b: *std.Build) !void {
             .src_files = &.{"core/src/sunnonlinsol/newton/sunnonlinsol_newton.c"},
         },
         .{
+            .name = "sunnonlinsol_auto",
+            .src_files = &.{"core/src/sunnonlinsol/auto/sunnonlinsol_auto.c"},
+        },
+        .{
             .name = "sundials_sunadaptcontrollersoderlind",
             .src_files = &.{"core/src/sunadaptcontroller/soderlind/sunadaptcontroller_soderlind.c"},
         },
@@ -573,6 +578,7 @@ pub fn build(b: *std.Build) !void {
             "core/src/arkode/arkode_lsrkstep.c",
             "core/src/arkode/arkode_mri_tables.c",
             "core/src/arkode/arkode_mristep_controller.c",
+            "core/src/arkode/arkode_mristep_extsts.c",
             "core/src/arkode/arkode_mristep_io.c",
             "core/src/arkode/arkode_mristep_nls.c",
             "core/src/arkode/arkode_mristep.c",
@@ -600,8 +606,8 @@ pub fn build(b: *std.Build) !void {
         arkode.root_module.linkLibrary(sundials_lib);
     }
     arkode.installHeader(config_header.getOutputFile(), "sundials/sundials_config.h");
-    arkode.installHeadersDirectory(b.path("core/include"), "", .{});
-    arkode.installHeadersDirectory(b.path("extensions/vulkan_real/include"), "", .{});
+    arkode.installHeadersDirectory(b.path("core/include"), "", .{ .include_extensions = &.{ ".h", ".hpp" } });
+    arkode.installHeadersDirectory(b.path("extensions/vulkan_real/include"), "", .{ .include_extensions = &.{ ".h", ".hpp" } });
     arkode.installLibraryHeaders(kompute_dep.artifact("kompute"));
     b.installArtifact(arkode);
 
@@ -702,6 +708,20 @@ fn build_examples(
     defer arkode_examples.deinit(b.allocator);
 
     arkode_examples.appendSlice(b.allocator, &.{
+        .{
+            .build_info = .{
+                .name = "ark_brusselator_lsrk_domeigest",
+                .src_files = &.{"examples/arkode/C_serial/ark_brusselator_lsrk_domeigest.c"},
+            },
+            .run_infos = &.{&.{}},
+        },
+        .{
+            .build_info = .{
+                .name = "ark_brusselator_lsrk_externaldomeigest",
+                .src_files = &.{"examples/arkode/C_serial/ark_brusselator_lsrk_externaldomeigest.c"},
+            },
+            .run_infos = &.{&.{}},
+        },
         .{
             .build_info = .{
                 .name = "ark_brusselator1D_manyvec",
@@ -1063,6 +1083,13 @@ fn build_examples(
     arkode_examples.appendSlice(b.allocator, &.{
         .{
             .build_info = .{
+                .name = "ark_adr1d_extsts",
+                .src_files = &.{"examples/arkode/CXX_serial/ark_adr1d_extsts.cpp"},
+            },
+            .run_infos = &.{&.{}},
+        },
+        .{
+            .build_info = .{
                 .name = "ark_analytic_sys",
                 .src_files = &.{"examples/arkode/CXX_serial/ark_analytic_sys.cpp"},
             },
@@ -1238,6 +1265,13 @@ fn build_unit_tests(
             .run_infos = &.{
                 &.{},
             },
+        },
+        .{
+            .build_info = .{
+                .name = "test_sunnonlinsol_auto",
+                .src_files = &.{"test/unit_tests/sunnonlinsol/auto/test_sunnonlinsol_auto.c"},
+            },
+            .run_infos = &.{&.{}},
         },
         .{
             .build_info = .{
@@ -1867,6 +1901,39 @@ fn build_unit_tests(
             },
         }) catch @panic("OOM");
     }
+
+    // Upstream preallocation and stage-query coverage added since ARKODE 6.5.
+    inline for (.{ "arkstep", "erkstep", "forcingstep", "lsrkstep", "mristep", "splittingstep", "sprkstep" }) |stepper| {
+        unit_tests.append(b.allocator, .{
+            .build_info = .{
+                .name = "ark_test_prealloc_" ++ stepper,
+                .src_files = &.{"test/unit_tests/arkode/CXX_serial/ark_test_prealloc_" ++ stepper ++ ".cpp"},
+            },
+            .run_infos = &.{&.{"1"}},
+        }) catch @panic("OOM");
+        unit_tests.append(b.allocator, .{
+            .build_info = .{
+                .name = "ark_test_stageinfo_" ++ stepper,
+                .src_files = &.{"test/unit_tests/arkode/CXX_serial/ark_test_stageinfo_" ++ stepper ++ ".cpp"},
+            },
+            .run_infos = if (std.mem.eql(u8, stepper, "arkstep"))
+                &.{ &.{"0"}, &.{"1"}, &.{"2"} }
+            else if (std.mem.eql(u8, stepper, "lsrkstep"))
+                &.{ &.{"0"}, &.{"1"}, &.{"2"}, &.{"3"}, &.{"4"}, &.{"5"} }
+            else if (std.mem.eql(u8, stepper, "mristep"))
+                &.{ &.{"0"}, &.{"1"}, &.{"2"}, &.{"3"}, &.{"4"}, &.{"5"}, &.{"6"} }
+            else
+                &.{&.{}},
+        }) catch @panic("OOM");
+    }
+    unit_tests.append(b.allocator, .{
+        .build_info = .{
+            .name = "test_sundials_logger",
+            .src_files = &.{"test/unit_tests/sundials/test_sundials_logger.cpp"},
+        },
+        .run_infos = &.{&.{}},
+        .has_main = false,
+    }) catch @panic("OOM");
 
     const googletest_dep = b.dependency("googletest", .{
         .target = target,

@@ -1,5 +1,5 @@
 # ARKODE
-### Version 6.5.0 (Sep 2025)
+### Version 6.9.0 (Sep 2026)
 
 **Daniel R. Reynolds,
   Department of Mathematics and Statistics, UMBC**
@@ -24,6 +24,28 @@ environments including serial, shared memory, distributed memory, and
 accelerator-based (e.g., GPU) systems. This flexibility is obtained from a
 modular design that leverages the shared vector, matrix, linear solver, and
 nonlinear solver APIs used across SUNDIALS packages.
+
+## Upstream provenance ##
+
+The upstream baseline is the standalone [ARKODE 6.9.0 release archive](https://github.com/LLNL/sundials/releases/download/v7.9.0/arkode-6.9.0.tar.gz),
+released September 3, 2026, with SHA-256
+`afea8184aa93dc93e94953b31335978233dafbe54810296d5b166103a5894a2f`.
+The Zig package uses ARKODE's version number, `6.9.0`; the archive's shared
+SUNDIALS infrastructure reports `7.9.0`.
+
+This repository retains the selected ARKODE and shared C/C++ modules, examples,
+and tests from that archive. Downstream additions include the Zig build and
+bindings, Vulkan vector and memory backends, a serial complex-vector backend,
+an aggregate public header, and local benchmark fixes. The upstream release
+notes are retained in [CHANGELOG.md](CHANGELOG.md).
+
+The update from ARKODE 6.5.0 includes ExtSTS multirate methods, new Runge–Kutta
+tables and defaults, initialization and stage-query APIs, and the automatic
+Newton/fixed-point nonlinear solver. `ARKodeSetEpsLin` now uses the supplied
+factor directly; applications relying on the previous extra factor of 0.1
+should adjust their argument. New pre-step, post-step, and pre-RHS hooks also
+change the behavior of `ARKodeSetPostprocessStepFn`: use `ARKodeSetPostStepFn`
+for a callback that runs only after successful steps.
 
 ## Installation ##
 

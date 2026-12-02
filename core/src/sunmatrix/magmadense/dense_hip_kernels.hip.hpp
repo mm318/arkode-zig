@@ -2,7 +2,7 @@
  * Programmer(s): Cody J. Balos @ LLNL
  * -----------------------------------------------------------------
  * SUNDIALS Copyright Start
- * Copyright (c) 2025, Lawrence Livermore National Security,
+ * Copyright (c) 2025-2026, Lawrence Livermore National Security,
  * University of Maryland Baltimore County, and the SUNDIALS contributors.
  * Copyright (c) 2013-2025, Lawrence Livermore National Security
  * and Southern Methodist University.
@@ -86,7 +86,8 @@ __global__ void scaleAddIKernel(I m, I n, I nblocks, T c, T* A)
 template<typename T, typename I>
 __global__ void scaleAddKernel(I m, I n, I nblocks, T c, T* A, const T* B)
 {
-  block_col_row<T, I>(nblocks, m, n, [=] __device__(I kij, I row, I col)
+  block_col_row<T, I>(nblocks, m, n,
+                      [=] __device__(I kij, I row, I col)
                       { A[kij] = c * A[kij] + B[kij]; });
 }
 
