@@ -675,8 +675,10 @@ fn build_benchmarks(
 
     const run_benchmarks = b.step("benchmarks", "Run the benchmarks");
     const resident = sundials_add_executable(b, target, optimize, "nvector_vulkan_resident_benchmark", &.{"benchmarks/nvector/vulkan_resident.cpp"}, config_header, arkode);
+    b.installArtifact(resident); // compiled by `zig build`, so CI builds it
+    sundials_exes.append(b.allocator, resident) catch @panic("OOM");
     const run_resident = b.addRunArtifact(resident);
-    run_benchmarks.dependOn(&run_resident.step);
+    // Needs a Vulkan device, so it is not part of `benchmarks`.
     b.step("benchmark-vulkan", "Compare resident Vulkan and serial combinations at 4M entries").dependOn(&run_resident.step);
     for (benchmarks) |benchmark| {
         const exe = sundials_add_executable(
@@ -1257,10 +1259,8 @@ fn build_unit_tests(
                     "test/unit_tests/nvector/test_nvector.c",
                 },
             },
-            .run_infos = &.{
-                &.{ "257", "0" },
-                &.{ "10000", "0" },
-            },
+            // Needs a Vulkan device with shaderFloat64; runs in `zig build test-vulkan`.
+            .run_infos = &.{},
         },
         .{
             .build_info = .{
@@ -1980,9 +1980,20 @@ fn build_unit_tests(
         sundials_exes.append(b.allocator, exe) catch @panic("OOM");
 
         if (std.mem.eql(u8, unit_test.build_info.name, "test_nvector_vulkan")) {
-            const gpu_test = b.addRunArtifact(exe);
-            gpu_test.addArgs(&.{ "131073", "0" });
-            b.step("test-vulkan", "Run Vulkan vector checks, including a nonmultiple workgroup length").dependOn(&gpu_test.step);
+            const test_vulkan = b.step("test-vulkan", "Run the Vulkan vector tests (needs a Vulkan device with shaderFloat64)");
+            for ([_][]const u8{ "257", "10000", "131073" }) |length| {
+                const gpu_test = b.addRunArtifact(exe);
+                gpu_test.addArgs(&.{ length, "0" });
+                test_vulkan.dependOn(&gpu_test.step);
+            }
+            // Device-local buffers with staging copies, which GPUs with host-visible
+            // device memory (and lavapipe) would otherwise never use.
+            for ([_][]const u8{ "257", "131073" }) |length| {
+                const staged_test = b.addRunArtifact(exe);
+                staged_test.addArgs(&.{ length, "0" });
+                staged_test.setEnvironmentVariable("NVECTOR_VULKAN_MEMORY", "device");
+                test_vulkan.dependOn(&staged_test.step);
+            }
         }
         for (unit_test.run_infos) |run_info| {
             const run_unit_test = b.addRunArtifact(exe);

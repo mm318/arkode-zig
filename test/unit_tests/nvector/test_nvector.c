@@ -448,7 +448,8 @@ int Test_N_VSetArrayPointer(N_Vector W, sunindextype local_length, int myid)
 
   /* check vector data */
   N_VConst(NEG_HALF, W);
-  sync_device(W);
+  /* get_element refreshes the host data of device-resident vectors */
+  if (local_length > 0) { (void)get_element(W, 0); }
   for (i = 0; i < local_length; i++)
   {
     failure += SUNRCompare(Wdata[i], NEG_HALF);

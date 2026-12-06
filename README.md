@@ -175,24 +175,56 @@ LLNL-CODE-665877  (KINSOL)
 
 ### Device-resident Vulkan vectors
 
-The Vulkan vector stores `sunrealtype` on the device (double in the default
-configuration). Double builds require an enabled `shaderFloat64` feature.
+The Vulkan vector stores double-precision `sunrealtype` on the device and
+requires a device with the `shaderFloat64` feature enabled and 256-thread
+compute workgroups. Vector length is limited by the device's
+`maxStorageBufferRange` and by Kompute's 32-bit buffer sizes (at most
+536,870,911 entries); longer vectors are rejected with
+`SUN_ERR_ARG_OUTOFRANGE`. Vulkan, Kompute and `slangc` failures inside an
+operation are reported as `SUN_ERR_EXT_FAIL` through the context's error
+handler; reductions then return NaN, tests return `SUNFALSE`, and constructors
+return `NULL`. Failures while Kompute builds a pipeline or fence still
+terminate the process.
 Fill `N_VGetHostArrayPointer_Vulkan(v)` and call `N_VCopyToDevice_Vulkan(v)`
-to upload. After operations, call `N_VCopyFromDevice_Vulkan(v)` before reading
-the host mirror. Vector operations never update that mirror implicitly.
-Transfers use bulk copies; reductions return only their scalar or small partial
-results. Elementwise operations and combinations cache pipelines and sequences
-by shader and bindings. `N_VLinearCombination` fuses up to eight inputs per
-pass, including output aliases; larger combinations use a device temporary.
+to upload; the same applies after `N_VSetArrayPointer`. After operations, call
+`N_VCopyFromDevice_Vulkan(v)` before reading the host mirror. Vector operations
+never copy in either direction implicitly; `N_VMake_Vulkan` uploads the data
+it is given.
+Transfers use bulk copies; reductions return only their scalar result.
+Operations cache their pipelines and recorded sequences by shader, bindings
+and group counts, so repeated operations on the same vectors record no new
+Vulkan objects. `N_VLinearCombination` fuses up to eight inputs per pass, and
+the output may alias any input. Larger combinations accumulate in a scratch
+vector owned by the output, allocated on first use. Destroying a vector frees
+its device memory immediately, including when other vectors have cached
+operations that used it. `N_VGetNumCachedDispatches_Vulkan(v)` reports how
+many cached sequences a vector holds. Minimum reductions follow the serial
+vector: `N_VMin` of all +inf is +inf, and `N_VMinQuotient` returns its smallest
+quotient (possibly +inf), or `SUN_BIG_REAL` when every denominator is zero.
+
+Vectors use device memory that the host can map when its heap holds at least
+half of the device-local memory (integrated GPUs, discrete GPUs with resizable
+BAR), and device-local buffers with staging copies otherwise. Set
+`NVECTOR_VULKAN_MEMORY=device` (or `shared`) to force either choice.
 
 `N_VKernelCreate_Vulkan`, `N_VKernelRun_Vulkan`, and
 `N_VKernelDestroy_Vulkan` expose application SPIR-V kernels to C and Zig.
-Bindings are vectors in descriptor order; the written mask marks stale host
-mirrors. The caller supplies group counts and push bytes matching the shader.
+The entry point must be `main`; modules without a SPIR-V header are rejected,
+but other defects only surface when the pipeline is built, where Vulkan may
+terminate the process. Bindings are vectors in descriptor order; the written
+mask marks stale host mirrors. The caller supplies group counts and push bytes
+matching the shader; push bytes must be a multiple of 4 and group counts must
+be within the device limits, otherwise the run returns -1. Destroying a kernel
+also releases the pipelines vectors cached for it.
 All operations submit synchronously on the shared compute queue. Slang must be
 on `PATH` for built-in vector shaders.
 
-`zig build test-vulkan` includes an operation-chain and explicit-copy regression
-at a nonmultiple workgroup length. `zig build benchmark-vulkan -Doptimize=fast`
-compares warmed resident five-vector combinations with serial at 4,096,000
-entries; the same comparison is part of `zig build benchmarks`.
+The Vulkan tests and benchmark need a Vulkan device, so they are not part of
+`zig build test` or `zig build benchmarks`. `zig build test-vulkan` runs the
+vector tests at lengths 257, 10000 and 131073 (lengths that are not multiples
+of the workgroup size), and again at 257 and 131073 with
+`NVECTOR_VULKAN_MEMORY=device`, including explicit-copy, wide-combination,
+cache-retirement and application-kernel checks; CI runs it on Mesa's lavapipe
+CPU device. `zig build` compiles the benchmark, so CI builds it too.
+`zig build benchmark-vulkan -Doptimize=fast` compares warmed resident
+five-vector combinations with serial at 4,096,000 entries.

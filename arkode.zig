@@ -233,6 +233,7 @@ pub const ARKodeGetNumPrecSolves = arkode_c.ARKodeGetNumPrecSolves;
 // Device-resident Vulkan vectors and user kernels.
 pub const N_VulkanKernel = arkode_c.N_VulkanKernel;
 pub const N_VSupportsDouble_Vulkan = arkode_c.N_VSupportsDouble_Vulkan;
+pub const N_VGetNumCachedDispatches_Vulkan = arkode_c.N_VGetNumCachedDispatches_Vulkan;
 pub const N_VKernelCreate_Vulkan = arkode_c.N_VKernelCreate_Vulkan;
 pub const N_VKernelDestroy_Vulkan = arkode_c.N_VKernelDestroy_Vulkan;
 pub const N_VKernelRun_Vulkan = arkode_c.N_VKernelRun_Vulkan;

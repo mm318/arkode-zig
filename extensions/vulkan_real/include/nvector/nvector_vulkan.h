@@ -27,15 +27,28 @@ typedef void* SUNVulkanExecPolicyPtr;
 
 typedef sunrealtype nvvulkanrealtype;
 
-/* Explicit host/device copies are required. Operations never synchronize mirrors.
+/* Explicit host/device copies are required. Operations never synchronize mirrors:
+ * after writing host data (including through N_VSetHostArrayPointer_Vulkan or
+ * N_VSetArrayPointer), call N_VCopyToDevice_Vulkan; before reading it, call
+ * N_VCopyFromDevice_Vulkan. N_VMake_Vulkan uploads the data it is given.
  * Kernels and vector operations use a single synchronous compute queue. */
 typedef struct _N_VulkanKernel* N_VulkanKernel;
 SUNDIALS_EXPORT int N_VSupportsDouble_Vulkan(void);
+/* Number of cached dispatch sequences held by v (diagnostics). */
+SUNDIALS_EXPORT int N_VGetNumCachedDispatches_Vulkan(N_Vector v);
+/* words: a SPIR-V compute module with entry point "main"; returns NULL if it
+ * does not start with a SPIR-V header. Other defects are only detected when
+ * the pipeline is built, and Vulkan may terminate the process then. */
 SUNDIALS_EXPORT N_VulkanKernel N_VKernelCreate_Vulkan(const uint32_t* words,
                                                       size_t count);
+/* Also releases the pipelines vectors cached for this kernel (on their next
+ * operation). */
 SUNDIALS_EXPORT void N_VKernelDestroy_Vulkan(N_VulkanKernel kernel);
 /* Bindings in descriptor order; bit i marks a written binding. Push bytes must
- * match the SPIR-V layout. Vectors must be uploaded before their first read. */
+ * match the SPIR-V layout and be a multiple of 4; group counts must be within
+ * the device limits. Vectors must be uploaded before their first read.
+ * Returns 0 on success and -1 on invalid arguments or errors reported while
+ * dispatching. */
 SUNDIALS_EXPORT int N_VKernelRun_Vulkan(N_VulkanKernel kernel, int count,
                                         N_Vector* vectors,
                                         const uint32_t* groups, const void* push,
@@ -82,6 +95,8 @@ SUNDIALS_EXPORT nvvulkanrealtype* N_VGetDeviceData_Vulkan(N_Vector x);
 SUNDIALS_EXPORT void N_VCopyToDevice_Vulkan(N_Vector v);
 SUNDIALS_EXPORT void N_VCopyFromDevice_Vulkan(N_Vector v);
 
+/* Declares the host mirror newer than the device copy (N_VCopyFromDevice_Vulkan
+ * then does nothing until an operation writes v); does not upload. */
 SUNDIALS_EXPORT void N_VMarkDeviceNeedsUpdate_Vulkan(N_Vector v);
 SUNDIALS_EXPORT void N_VMarkHostNeedsUpdate_Vulkan(N_Vector v);
 
