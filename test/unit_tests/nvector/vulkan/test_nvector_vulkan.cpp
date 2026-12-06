@@ -18,9 +18,10 @@
  * implementation.
  * -----------------------------------------------------------------*/
 
-#include <sundials_arkode_vulkan.h>
+#include <cmath>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sundials_arkode_vulkan.h>
 
 #include "test_nvector.h"
 
@@ -120,6 +121,41 @@ int main(int argc, char* argv[])
     printf("FAIL: Unable to create a new vector \n\n");
     Test_Finalize();
     return (1);
+  }
+
+  /* Device operations must leave the host mirror untouched until explicit copy. */
+  {
+    auto host = N_VGetHostArrayPointer_Vulkan(Z);
+    for (sunindextype i = 0; i < length; ++i) host[i] = -123.0;
+    N_VMarkDeviceNeedsUpdate_Vulkan(Z);
+    N_VCopyToDevice_Vulkan(Z);
+    N_VConst_Vulkan(1.000000000001, Z);
+    N_VScale_Vulkan(2.0, Z, Z);
+    if (host[0] != -123.0)
+    {
+      ++fails;
+      printf("FAIL: implicit host download\n");
+    }
+    N_VCopyFromDevice_Vulkan(Z);
+    if (std::abs(host[0] - 2.000000000002) > 1e-14)
+    {
+      ++fails;
+      printf("FAIL: double precision chain\n");
+    }
+  }
+
+  /* An explicit upload also works after modifying a previously synchronized mirror. */
+  {
+    auto host = N_VGetHostArrayPointer_Vulkan(Z);
+    for (sunindextype i = 0; i < length; ++i) host[i] = 3.0;
+    N_VCopyToDevice_Vulkan(Z);
+    N_VScale_Vulkan(2.0, Z, Z);
+    N_VCopyFromDevice_Vulkan(Z);
+    if (host[0] != 6.0)
+    {
+      ++fails;
+      printf("FAIL: repeated explicit upload\n");
+    }
   }
 
   /* Standard vector operation tests */
@@ -255,6 +291,7 @@ int check_ans(sunrealtype ans, N_Vector X, sunindextype local_length)
   sunindextype i;
   sunrealtype* Xdata;
 
+  N_VCopyFromDevice_Vulkan(X);
   Xdata = N_VGetHostArrayPointer_Vulkan(X);
   if (Xdata == NULL) { return 1; }
 
@@ -282,6 +319,7 @@ void set_element_range(N_Vector X, sunindextype is, sunindextype ie,
   sunindextype i;
 
   /* set elements [is,ie] of the data array */
+  N_VCopyFromDevice_Vulkan(X);
   sunrealtype* xd = N_VGetHostArrayPointer_Vulkan(X);
   if (xd == NULL) { return; }
 
@@ -295,6 +333,7 @@ void set_element_range(N_Vector X, sunindextype is, sunindextype ie,
 sunrealtype get_element(N_Vector X, sunindextype i)
 {
   /* get i-th element of data array */
+  N_VCopyFromDevice_Vulkan(X);
   sunrealtype* xd = N_VGetHostArrayPointer_Vulkan(X);
   if (xd == NULL) { return ZERO; }
   return xd[i];
@@ -306,11 +345,4 @@ double max_time(N_Vector X, double time)
   return (time);
 }
 
-void sync_device(N_Vector x)
-{
-  /* ensure device view matches the current host buffer */
-  sunrealtype* hx = N_VGetHostArrayPointer_Vulkan(x);
-  if (hx == NULL) { return; }
-  N_VSetHostArrayPointer_Vulkan(hx, x);
-  N_VCopyToDevice_Vulkan(x);
-}
+void sync_device(N_Vector x) { N_VCopyFromDevice_Vulkan(x); }

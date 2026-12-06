@@ -171,3 +171,28 @@ UCRL-CODE-155952  (IDA)
 UCRL-CODE-237203  (IDAS)
 LLNL-CODE-665877  (KINSOL)
 ```
+
+
+### Device-resident Vulkan vectors
+
+The Vulkan vector stores `sunrealtype` on the device (double in the default
+configuration). Double builds require an enabled `shaderFloat64` feature.
+Fill `N_VGetHostArrayPointer_Vulkan(v)` and call `N_VCopyToDevice_Vulkan(v)`
+to upload. After operations, call `N_VCopyFromDevice_Vulkan(v)` before reading
+the host mirror. Vector operations never update that mirror implicitly.
+Transfers use bulk copies; reductions return only their scalar or small partial
+results. Elementwise operations and combinations cache pipelines and sequences
+by shader and bindings. `N_VLinearCombination` fuses up to eight inputs per
+pass, including output aliases; larger combinations use a device temporary.
+
+`N_VKernelCreate_Vulkan`, `N_VKernelRun_Vulkan`, and
+`N_VKernelDestroy_Vulkan` expose application SPIR-V kernels to C and Zig.
+Bindings are vectors in descriptor order; the written mask marks stale host
+mirrors. The caller supplies group counts and push bytes matching the shader.
+All operations submit synchronously on the shared compute queue. Slang must be
+on `PATH` for built-in vector shaders.
+
+`zig build test-vulkan` includes an operation-chain and explicit-copy regression
+at a nonmultiple workgroup length. `zig build benchmark-vulkan -Doptimize=fast`
+compares warmed resident five-vector combinations with serial at 4,096,000
+entries; the same comparison is part of `zig build benchmarks`.

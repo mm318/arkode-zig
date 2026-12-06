@@ -619,6 +619,8 @@ pub fn build(b: *std.Build) !void {
     });
     arkode_zig_module.addImport("arkode-c", arkode_c_module);
     arkode_zig_module.linkLibrary(arkode);
+    arkode_zig_module.linkSystemLibrary("vulkan", .{});
+    arkode_zig_module.link_libcpp = true;
 
     sundials_targets.append(b.allocator, arkode) catch @panic("OOM");
 
@@ -672,6 +674,10 @@ fn build_benchmarks(
     };
 
     const run_benchmarks = b.step("benchmarks", "Run the benchmarks");
+    const resident = sundials_add_executable(b, target, optimize, "nvector_vulkan_resident_benchmark", &.{"benchmarks/nvector/vulkan_resident.cpp"}, config_header, arkode);
+    const run_resident = b.addRunArtifact(resident);
+    run_benchmarks.dependOn(&run_resident.step);
+    b.step("benchmark-vulkan", "Compare resident Vulkan and serial combinations at 4M entries").dependOn(&run_resident.step);
     for (benchmarks) |benchmark| {
         const exe = sundials_add_executable(
             b,
@@ -1252,9 +1258,8 @@ fn build_unit_tests(
                 },
             },
             .run_infos = &.{
-                // TODO: GitHub runner doesn't support vulkan
-                // &.{ "1000", "0" },
-                // &.{ "10000", "0" },
+                &.{ "257", "0" },
+                &.{ "10000", "0" },
             },
         },
         .{
@@ -1974,6 +1979,11 @@ fn build_unit_tests(
         b.installArtifact(exe);
         sundials_exes.append(b.allocator, exe) catch @panic("OOM");
 
+        if (std.mem.eql(u8, unit_test.build_info.name, "test_nvector_vulkan")) {
+            const gpu_test = b.addRunArtifact(exe);
+            gpu_test.addArgs(&.{ "131073", "0" });
+            b.step("test-vulkan", "Run Vulkan vector checks, including a nonmultiple workgroup length").dependOn(&gpu_test.step);
+        }
         for (unit_test.run_infos) |run_info| {
             const run_unit_test = b.addRunArtifact(exe);
             run_unit_test.addArgs(run_info);

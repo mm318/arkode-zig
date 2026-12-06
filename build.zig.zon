@@ -8,8 +8,8 @@
 
     .dependencies = .{
         .kompute = .{
-            .url = "https://github.com/mm318/kompute/archive/d92732d9480e3e26b5fb19e884dcc3ba283f7e3c.tar.gz",
-            .hash = "kompute-0.9.0+dcf1e5cfdb71-3P6s7mn2BgDweGrn1-g0YkaRcLKnJIgqzQpVuLKsXh5Z",
+            .url = "https://github.com/mm318/kompute/archive/11e2afdaba6a94f918eedf5f4f0b5c9020ff0f7b.tar.gz",
+            .hash = "kompute-0.9.0+dcf1e5cfdb71-3P6s7igUBwAgg3koHozQWp4M5h-Udz1D6WnYtc2kYxP9",
         },
         .googletest = .{
             .path = "deps/googletest",

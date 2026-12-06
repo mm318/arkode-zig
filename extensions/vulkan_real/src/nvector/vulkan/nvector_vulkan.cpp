@@ -19,6 +19,7 @@
 #include <iterator>
 #include <memory>
 #include <new>
+#include <random>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -47,26 +48,34 @@ using namespace sundials;
 using namespace sundials::vulkan;
 
 // Macros to access vector content
-#define NVEC_VULKAN_CONTENT(x) ((N_VectorContent_Vulkan)(x->content))
+#define NVEC_VULKAN_CONTENT(x) ((N_VectorContent_Vulkan)((x)->content))
 #define NVEC_VULKAN_LENGTH(x)  (NVEC_VULKAN_CONTENT(x)->length)
+
+struct CachedDispatch
+{
+  std::vector<uint32_t> shader;
+  std::vector<std::shared_ptr<kp::Memory>> buffers;
+  kp::Workgroup groups;
+  std::shared_ptr<kp::Algorithm> algorithm;
+  std::shared_ptr<kp::Sequence> sequence;
+};
 
 struct PrivateVectorContent_Vulkan
 {
+  std::vector<CachedDispatch> dispatches;
   std::shared_ptr<kp::Manager> manager; // shared Kompute manager for queues/tensors
   kp::Memory::MemoryTypes tensor_memory_type = kp::Memory::MemoryTypes::eDevice;
 
   std::variant<sunrealtype*, std::vector<sunrealtype>> host_data = nullptr;
   bool host_needs_update = false; // device is newer and must be copied to host
 
+  std::shared_ptr<kp::Sequence> upload, download;
   std::shared_ptr<kp::Tensor> device_data; // device buffer that backs the vector
   bool device_needs_update = true; // host is newer and must be copied to device
 };
 
 #define NVEC_VULKAN_PRIVATE(x) \
   (static_cast<PrivateVectorContent_Vulkan*>(NVEC_VULKAN_CONTENT(x)->priv))
-
-static constexpr bool kShaderFloatMatchesSunreal =
-  std::is_same_v<nvvulkanrealtype, sunrealtype>;
 
 static bool UsesSharedMemory(const PrivateVectorContent_Vulkan* priv)
 {
@@ -104,35 +113,6 @@ static inline std::span<sunrealtype> HostData(N_Vector v)
 {
   return {N_VGetHostArrayPointer_Vulkan(v),
           static_cast<size_t>(NVEC_VULKAN_LENGTH(v))};
-}
-
-// Shader runs in single precision; convert at the boundaries when sunrealtype differs.
-template<typename T>
-static std::vector<T> ToShaderBuffer(std::span<sunrealtype> src)
-{
-  if constexpr (std::is_same_v<T, sunrealtype>) { return src; }
-  else
-  {
-    std::vector<T> dst(src.size());
-    std::transform(src.begin(), src.end(), dst.begin(),
-                   [](sunrealtype v) { return static_cast<T>(v); });
-    return dst;
-  }
-}
-
-template<typename T>
-static void FromShaderBuffer(std::span<T> src, std::span<sunrealtype> dst)
-{
-  assert(dst.size() >= src.size());
-  if constexpr (std::is_same_v<T, sunrealtype>)
-  {
-    std::copy(src.begin(), src.end(), dst.begin());
-  }
-  else
-  {
-    std::transform(src.begin(), src.end(), dst.begin(),
-                   [](T v) { return static_cast<sunrealtype>(v); });
-  }
 }
 
 // Ensure host_data has at least new_length capacity.
@@ -186,26 +166,10 @@ static void EnsureTensor(N_Vector v)
   if (!priv->device_data)
   {
     const auto memory_type = priv->tensor_memory_type;
-    if constexpr (kShaderFloatMatchesSunreal)
-    {
-      priv->device_data =
-        priv->manager->tensor(N_VGetHostArrayPointer_Vulkan(v),
-                              static_cast<uint32_t>(NVEC_VULKAN_LENGTH(v)),
-                              sizeof(nvvulkanrealtype),
-                              kp::Memory::dataType<nvvulkanrealtype>(),
-                              memory_type);
-    }
-    else
-    {
-      std::vector<nvvulkanrealtype> shader_init =
-        ToShaderBuffer<nvvulkanrealtype>(HostData(v));
-      priv->device_data =
-        priv->manager->tensor(shader_init.empty() ? nullptr : shader_init.data(),
-                              static_cast<uint32_t>(NVEC_VULKAN_LENGTH(v)),
-                              sizeof(nvvulkanrealtype),
-                              kp::Memory::dataType<nvvulkanrealtype>(),
-                              memory_type);
-    }
+    priv->device_data =
+      priv->manager->tensor(nullptr, static_cast<uint32_t>(NVEC_VULKAN_LENGTH(v)),
+                            sizeof(sunrealtype),
+                            kp::Memory::dataType<sunrealtype>(), memory_type);
   }
 }
 
@@ -251,14 +215,7 @@ sunrealtype* N_VGetHostArrayPointer_Vulkan(N_Vector x)
 
 sunrealtype* N_VGetDeviceArrayPointer_Vulkan(N_Vector x)
 {
-  if constexpr (kShaderFloatMatchesSunreal)
-  {
-    // kShaderFloatMatchesSunreal guarantees nvvulkanrealtype == sunrealtype here,
-    // but if constexpr in a non-template function doesn't suppress type-checking
-    // of the discarded branch, so we need the cast.
-    return reinterpret_cast<sunrealtype*>(N_VGetDeviceData_Vulkan(x));
-  }
-  else { return nullptr; }
+  return N_VGetDeviceData_Vulkan(x);
 }
 
 nvvulkanrealtype* N_VGetDeviceData_Vulkan(N_Vector x)
@@ -271,28 +228,18 @@ nvvulkanrealtype* N_VGetDeviceData_Vulkan(N_Vector x)
 void N_VCopyToDevice_Vulkan(N_Vector v)
 {
   auto* priv = NVEC_VULKAN_PRIVATE(v);
-  if (!priv->device_needs_update) { return; }
   EnsureTensor(v);
   // For eDeviceAndHost this maps the shared buffer; for eDevice this maps staging.
-  if constexpr (kShaderFloatMatchesSunreal)
-  {
-    std::span<sunrealtype> src = HostData(v);
-    std::memcpy(priv->device_data->rawData(), src.data(),
-                src.size() * sizeof(sunrealtype));
-  }
-  else
-  {
-    std::vector<nvvulkanrealtype> to_shader =
-      ToShaderBuffer<nvvulkanrealtype>(HostData(v));
-    std::memcpy(priv->device_data->rawData(), to_shader.data(),
-                to_shader.size() * sizeof(nvvulkanrealtype));
-  }
+  auto src = HostData(v);
+  std::memcpy(priv->device_data->rawData(), src.data(), src.size_bytes());
   if (!UsesSharedMemory(priv))
   {
-    auto seq = priv->manager->sequence();
-    seq->record<kp::OpSyncDevice>(
-      {std::static_pointer_cast<kp::Memory>(priv->device_data)});
-    seq->eval();
+    if (!priv->upload)
+    {
+      priv->upload = priv->manager->sequence();
+      priv->upload->record<kp::OpSyncDevice>({priv->device_data});
+    }
+    priv->upload->eval();
   }
   priv->device_needs_update = false;
   priv->host_needs_update   = false;
@@ -305,14 +252,15 @@ void N_VCopyFromDevice_Vulkan(N_Vector v)
   EnsureTensor(v);
   if (!UsesSharedMemory(priv))
   {
-    auto seq = priv->manager->sequence();
-    seq->record<kp::OpSyncLocal>(
-      {std::static_pointer_cast<kp::Memory>(priv->device_data)});
-    seq->eval();
+    if (!priv->download)
+    {
+      priv->download = priv->manager->sequence();
+      priv->download->record<kp::OpSyncLocal>({priv->device_data});
+    }
+    priv->download->eval();
   }
-  nvvulkanrealtype* from_shader = priv->device_data->data<nvvulkanrealtype>();
-  FromShaderBuffer<nvvulkanrealtype>({from_shader, priv->device_data->size()},
-                                     HostData(v));
+  std::memcpy(HostData(v).data(), priv->device_data->rawData(),
+              NVEC_VULKAN_LENGTH(v) * sizeof(sunrealtype));
   priv->device_needs_update = false;
   priv->host_needs_update   = false;
 }
@@ -342,9 +290,9 @@ static const std::string ElementwiseShaderSource()
   std::string src = fmt::format(R"(
 // Elementwise operations controlled via push constants.
 struct Params {{
+    double a;
+    double b;
     uint op;
-    float a;
-    float b;
     uint n;
 }};
 
@@ -372,11 +320,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     case 3: Z[i] = X[i] / Y[i]; break; // div
     case 4: Z[i] = a * X[i]; break; // scale
     case 5: Z[i] = abs(X[i]); break; // abs
-    case 6: Z[i] = ({})(1.0) / X[i]; break; // inv
+    case 6: Z[i] = ({})(1.0L) / X[i]; break; // inv
     case 7: Z[i] = X[i] + a; break; // add const
     case 8: Z[i] = (abs(X[i]) >= a) 
-                    ? ({})(1.0)
-                    : ({})(0.0);
+                    ? ({})(1.0L)
+                    : ({})(0.0L);
                     break; // compare
     default: Z[i] = X[i]; break;
     }}
@@ -422,7 +370,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     uint gridSize = LOCAL_SIZE_X * 2 * params.numGroups;
 
     // Grid-stride loop to handle arbitrarily large inputs
-    {0} sum = ({0})0.0;
+    {0} sum = ({0})0.0L;
     while (i < params.n) {{
         sum += X[i] * Y[i];
         if (i + LOCAL_SIZE_X < params.n) {{
@@ -483,7 +431,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     uint gridSize = LOCAL_SIZE_X * 2 * params.numGroups;
 
     // Grid-stride loop to find max absolute value
-    {0} maxVal = ({0})0.0;
+    {0} maxVal = ({0})0.0L;
     while (i < params.n) {{
         {0} val = abs(X[i]);
         if (val > maxVal) maxVal = val;
@@ -546,14 +494,14 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     uint i = gid.x * (LOCAL_SIZE_X * 2) + tid;
     uint gridSize = LOCAL_SIZE_X * 2 * params.numGroups;
 
-    {0} sum = ({0})0.0;
+    {0} sum = ({0})0.0L;
     while (i < params.n) {{
-        if (params.useMask == 0 || ID[i] > ({0})0.0) {{
+        if (params.useMask == 0 || ID[i] > ({0})0.0L) {{
             {0} v = X[i] * W[i];
             sum += v * v;
         }}
         if (i + LOCAL_SIZE_X < params.n) {{
-            if (params.useMask == 0 || ID[i + LOCAL_SIZE_X] > ({0})0.0) {{
+            if (params.useMask == 0 || ID[i + LOCAL_SIZE_X] > ({0})0.0L) {{
                 {0} v = X[i + LOCAL_SIZE_X] * W[i + LOCAL_SIZE_X];
                 sum += v * v;
             }}
@@ -587,7 +535,7 @@ static const std::string MinQuotientShaderSource()
   const char* real = (sizeof(nvvulkanrealtype) == sizeof(double)) ? "double"
                                                                   : "float";
   const std::string big = (sizeof(nvvulkanrealtype) == sizeof(double))
-                            ? std::to_string(DBL_MAX)
+                            ? (std::to_string(DBL_MAX) + "L")
                             : std::to_string(FLT_MAX);
 
   std::string src = fmt::format(R"(
@@ -616,11 +564,11 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 
     {0} minVal = ({0}){1};
     while (i < params.n) {{
-        if (Denom[i] != ({0})0.0) {{
+        if (Denom[i] != ({0})0.0L) {{
             {0} q = Num[i] / Denom[i];
             if (q < minVal) minVal = q;
         }}
-        if (i + LOCAL_SIZE_X < params.n && Denom[i + LOCAL_SIZE_X] != ({0})0.0) {{
+        if (i + LOCAL_SIZE_X < params.n && Denom[i + LOCAL_SIZE_X] != ({0})0.0L) {{
             {0} q = Num[i + LOCAL_SIZE_X] / Denom[i + LOCAL_SIZE_X];
             if (q < minVal) minVal = q;
         }}
@@ -680,11 +628,11 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint3 dtid : SV
     GroupMemoryBarrierWithGroupSync();
 
     if (i < params.n) {{
-        if (X[i] == ({0})0.0) {{
-            Z[i] = ({0})0.0;
+        if (X[i] == ({0})0.0L) {{
+            Z[i] = ({0})0.0L;
             InterlockedOr(sHasZero, 1);
         }} else {{
-            Z[i] = ({0})1.0 / X[i];
+            Z[i] = ({0})1.0L / X[i];
         }}
     }}
     GroupMemoryBarrierWithGroupSync();
@@ -733,20 +681,20 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint3 dtid : SV
     GroupMemoryBarrierWithGroupSync();
 
     if (i < params.n) {{
-        M[i] = ({0})0.0;
+        M[i] = ({0})0.0L;
 
         {0} c = C[i];
         {0} x = X[i];
 
-        if (c != ({0})0.0) {{
+        if (c != ({0})0.0L) {{
             {0} absC = abs(c);
             {0} prod = x * c;
-            // |c| > 1.5 means c = +/-2: strict inequality (x*c must be > 0)
-            // |c| > 0.5 means c = +/-1 or +/-2: non-strict (x*c must be >= 0)
-            bool violated = (absC > ({0})1.5 && prod <= ({0})0.0) ||
-                           (absC > ({0})0.5 && prod < ({0})0.0);
+            // |c| > 1.5L means c = +/-2: strict inequality (x*c must be > 0)
+            // |c| > 0.5L means c = +/-1 or +/-2: non-strict (x*c must be >= 0)
+            bool violated = (absC > ({0})1.5L && prod <= ({0})0.0L) ||
+                           (absC > ({0})0.5L && prod < ({0})0.0L);
             if (violated) {{
-                M[i] = ({0})1.0;
+                M[i] = ({0})1.0L;
                 InterlockedOr(sViolation, 1);
             }}
         }}
@@ -772,11 +720,11 @@ static const std::string LinearCombShaderSource()
   // This shader handles up to 8 vectors. For more, we call it multiple times.
   std::string src = fmt::format(R"(
 struct Params {{
+    double c0, c1, c2, c3, c4, c5, c6, c7;
     uint n;
     uint nvec;
-    uint zIsX0;  // 1 if Z aliases X[0]
+    uint zIsX0;
     uint pad;
-    float c0, c1, c2, c3, c4, c5, c6, c7;
 }};
 
 [[vk::push_constant]]
@@ -798,7 +746,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint i = dtid.x;
     if (i >= params.n) return;
 
-    {0} sum = ({0})0.0;
+    {0} sum = ({0})0.0L;
 
     // If Z aliases X[0] and c[0] == 1, we're accumulating into Z
     if (params.zIsX0 == 1) {{
@@ -822,41 +770,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }}
 
     Z[i] = sum;
-}}
-)",
-                                real);
-
-  return src;
-}
-
-// ScaleAddMulti shader (Z[j] = c[j] * X + Y[j])
-static const std::string ScaleAddShaderSource()
-{
-  const char* real = (sizeof(nvvulkanrealtype) == sizeof(double)) ? "double"
-                                                                  : "float";
-
-  std::string src = fmt::format(R"(
-struct Params {{
-    uint n;
-    float c;
-    uint pad1;
-    uint pad2;
-}};
-
-[[vk::push_constant]]
-ConstantBuffer<Params> params;
-
-[[vk::binding(0,0)]] RWStructuredBuffer<{0}> X;
-[[vk::binding(1,0)]] RWStructuredBuffer<{0}> Y;
-[[vk::binding(2,0)]] RWStructuredBuffer<{0}> Z;
-
-[numthreads(LOCAL_SIZE_X, 1, 1)]
-void main(uint3 dtid : SV_DispatchThreadID)
-{{
-    uint i = dtid.x;
-    if (i >= params.n) return;
-
-    Z[i] = ({0})params.c * X[i] + Y[i];
 }}
 )",
                                 real);
@@ -892,7 +805,7 @@ void main(uint3 gtid : SV_GroupThreadID)
     uint tid = gtid.x;
 
     // Load partial max values into shared memory
-    {0} maxVal = ({0})0.0;
+    {0} maxVal = ({0})0.0L;
     if (tid < params.n) {{
         maxVal = partialMax[tid];
     }}
@@ -926,7 +839,7 @@ static const std::string FinalMinReduceShaderSource()
   const char* real = (sizeof(nvvulkanrealtype) == sizeof(double)) ? "double"
                                                                   : "float";
   const std::string big = (sizeof(nvvulkanrealtype) == sizeof(double))
-                            ? std::to_string(DBL_MAX)
+                            ? (std::to_string(DBL_MAX) + "L")
                             : std::to_string(FLT_MAX);
 
   std::string src = fmt::format(R"(
@@ -1006,7 +919,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID)
     uint tid = gtid.x;
 
     // Load partial sums into shared memory
-    {0} sum = ({0})0.0;
+    {0} sum = ({0})0.0L;
     if (tid < params.n) {{
         sum = partialSums[tid];
     }}
@@ -1092,8 +1005,28 @@ static std::vector<uint32_t> CompileSlangToSpirv(
   const std::array<uint32_t, 3>& localSizes)
 {
   std::filesystem::path tmpdir = std::filesystem::temp_directory_path();
-  std::filesystem::path src    = tmpdir / "nvector_vulkan_tmp.slang";
-  std::filesystem::path spv    = tmpdir / "nvector_vulkan_tmp.spv";
+  static std::atomic<unsigned> serial{0};
+  const auto base = tmpdir;
+  do
+  {
+    tmpdir = base / ("nvector-vulkan-" + std::to_string(std::random_device{}()) +
+                     "-" + std::to_string(serial++));
+  }
+  while (!std::filesystem::create_directory(tmpdir));
+
+  struct Cleanup
+  {
+    std::filesystem::path dir;
+
+    ~Cleanup()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+    }
+  } cleanup{tmpdir};
+
+  std::filesystem::path src = tmpdir / "kernel.slang";
+  std::filesystem::path spv = tmpdir / "kernel.spv";
 
   {
     std::ofstream out(src);
@@ -1178,13 +1111,6 @@ static const std::vector<uint32_t>& GetConstrMaskSpirv()
   return spirv;
 }
 
-static const std::vector<uint32_t>& GetScaleAddSpirv()
-{
-  static std::vector<uint32_t> spirv =
-    CompileSlangToSpirv(ScaleAddShaderSource(), "main", {256, 1, 1});
-  return spirv;
-}
-
 static const std::vector<uint32_t>& GetFinalMaxReduceSpirv()
 {
   static std::vector<uint32_t> spirv =
@@ -1230,74 +1156,59 @@ enum class ElementwiseOp : uint32_t
   Compare   = 8
 };
 
+static void RunCached(N_Vector owner, const std::vector<uint32_t>& spirv,
+                      const std::vector<std::shared_ptr<kp::Memory>>& buffers,
+                      kp::Workgroup groups, const std::vector<uint8_t>& push)
+{
+  auto* priv = NVEC_VULKAN_PRIVATE(owner);
+  for (auto& entry : priv->dispatches)
+  {
+    if (entry.shader == spirv && entry.buffers == buffers &&
+        entry.groups == groups)
+    {
+      if (!push.empty()) entry.algorithm->setPushConstants(push);
+      entry.sequence->rerecord();
+      entry.sequence->eval();
+      return;
+    }
+  }
+  auto algo = priv->manager->algorithm(buffers, spirv, groups,
+                                       std::vector<uint32_t>{}, push);
+  auto seq  = priv->manager->sequence();
+  seq->record<kp::OpAlgoDispatch>(algo);
+  seq->eval();
+  priv->dispatches.push_back({spirv, buffers, groups, algo, seq});
+}
+
+template<class Push>
+static std::vector<uint8_t> PushBytes(const Push& push)
+{
+  std::vector<uint8_t> bytes(sizeof(Push));
+  std::memcpy(bytes.data(), &push, sizeof(Push));
+  return bytes;
+}
+
 static void DispatchElementwise(ElementwiseOp op, sunrealtype a, sunrealtype b,
                                 N_Vector x, N_Vector y, N_Vector z)
 {
-  auto privX = NVEC_VULKAN_PRIVATE(x);
-  auto privY = y ? NVEC_VULKAN_PRIVATE(y) : nullptr;
-  auto privZ = NVEC_VULKAN_PRIVATE(z);
-
-  N_VCopyToDevice_Vulkan(x);
-  if (y) { N_VCopyToDevice_Vulkan(y); }
+  EnsureTensor(x);
+  if (y) EnsureTensor(y);
   EnsureTensor(z);
-
-  const auto& spirv = GetElementwiseSpirv();
-  auto seq          = privZ->manager->sequence();
-
-  // Sync inputs and outputs
-  std::vector<std::shared_ptr<kp::Memory>> memObjects;
-  memObjects.reserve(3);
-  memObjects.push_back(privX->device_data);
-  // Always provide three bindings to match the shader layout; reuse X when Y is absent.
-  if (y) { memObjects.push_back(privY->device_data); }
-  else { memObjects.push_back(privX->device_data); }
-  memObjects.push_back(privZ->device_data);
 
   struct Push
   {
-    uint32_t op;
-    float a;
-    float b;
-    uint32_t n;
+    double a, b;
+    uint32_t op, n;
   };
 
-  Push push{static_cast<uint32_t>(op), static_cast<float>(a),
-            static_cast<float>(b), static_cast<uint32_t>(NVEC_VULKAN_LENGTH(z))};
-
-  std::vector<uint8_t> pushConstants(sizeof(Push));
-  std::memcpy(pushConstants.data(), &push, sizeof(Push));
-
-  auto stream_policy = NVEC_VULKAN_CONTENT(z)->stream_exec_policy;
-  auto algo          = privZ->manager->algorithm(memObjects, spirv,
-                                                 {stream_policy->gridSize(push.n), 1, 1},
-                                                 std::vector<uint32_t>{}, pushConstants);
-
-  if (!UsesSharedMemory(privZ)) { seq->record<kp::OpSyncDevice>(memObjects); }
-  seq->record<kp::OpAlgoDispatch>(algo);
-  if (!UsesSharedMemory(privZ))
-  {
-    seq->record<kp::OpSyncLocal>(
-      {std::static_pointer_cast<kp::Memory>(privZ->device_data)});
-  }
-  seq->eval();
-
-  if (!UsesSharedMemory(privZ))
-  {
-    nvvulkanrealtype* from_shader = privZ->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privZ->device_data->size()},
-                                       HostData(z));
-    privZ->device_needs_update = false;
-    privZ->host_needs_update   = false;
-  }
-  else
-  {
-    // Shared device memory still needs conversion/copy into the host mirror buffer.
-    nvvulkanrealtype* from_shader = privZ->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privZ->device_data->size()},
-                                       HostData(z));
-    privZ->device_needs_update = false;
-    privZ->host_needs_update   = false;
-  }
+  Push push{a, b, static_cast<uint32_t>(op),
+            static_cast<uint32_t>(NVEC_VULKAN_LENGTH(z))};
+  RunCached(z, GetElementwiseSpirv(),
+            {NVEC_VULKAN_PRIVATE(x)->device_data,
+             NVEC_VULKAN_PRIVATE(y ? y : x)->device_data,
+             NVEC_VULKAN_PRIVATE(z)->device_data},
+            {(push.n + 255) / 256, 1, 1}, PushBytes(push));
+  N_VMarkHostNeedsUpdate_Vulkan(z);
 }
 
 // GPU-accelerated dot product using parallel reduction
@@ -1306,8 +1217,8 @@ static sunrealtype DispatchDotProdReduction(N_Vector x, N_Vector y)
   auto* privX = NVEC_VULKAN_PRIVATE(x);
   auto* privY = NVEC_VULKAN_PRIVATE(y);
 
-  N_VCopyToDevice_Vulkan(x);
-  N_VCopyToDevice_Vulkan(y);
+  EnsureTensor(x);
+  EnsureTensor(y);
 
   const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x));
 
@@ -1357,10 +1268,6 @@ static sunrealtype DispatchDotProdReduction(N_Vector x, N_Vector y)
     std::memcpy(pushConstants.data(), &push, sizeof(Push));
 
     auto seq = privX->manager->sequence();
-    if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-    {
-      seq->record<kp::OpSyncDevice>(memObjects);
-    }
 
     auto algo = privX->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
                                           std::vector<uint32_t>{}, pushConstants);
@@ -1414,7 +1321,7 @@ static sunrealtype DispatchMaxNormReduction(N_Vector x)
 {
   auto* privX = NVEC_VULKAN_PRIVATE(x);
 
-  N_VCopyToDevice_Vulkan(x);
+  EnsureTensor(x);
 
   const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x));
 
@@ -1460,10 +1367,6 @@ static sunrealtype DispatchMaxNormReduction(N_Vector x)
     std::memcpy(pushConstants.data(), &push, sizeof(Push));
 
     auto seq = privX->manager->sequence();
-    if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-    {
-      seq->record<kp::OpSyncDevice>(memObjects);
-    }
 
     auto algo = privX->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
                                           std::vector<uint32_t>{}, pushConstants);
@@ -1519,9 +1422,9 @@ static sunrealtype DispatchWSqrSumReduction(N_Vector x, N_Vector w, N_Vector id,
   auto* privX = NVEC_VULKAN_PRIVATE(x);
   auto* privW = NVEC_VULKAN_PRIVATE(w);
 
-  N_VCopyToDevice_Vulkan(x);
-  N_VCopyToDevice_Vulkan(w);
-  if (useMask) { N_VCopyToDevice_Vulkan(id); }
+  EnsureTensor(x);
+  EnsureTensor(w);
+  if (useMask) { EnsureTensor(id); }
 
   const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x));
 
@@ -1569,10 +1472,6 @@ static sunrealtype DispatchWSqrSumReduction(N_Vector x, N_Vector w, N_Vector id,
     std::memcpy(pushConstants.data(), &push, sizeof(Push));
 
     auto seq = privX->manager->sequence();
-    if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-    {
-      seq->record<kp::OpSyncDevice>(memObjects);
-    }
 
     auto algo = privX->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
                                           std::vector<uint32_t>{}, pushConstants);
@@ -1626,8 +1525,8 @@ static sunrealtype DispatchMinQuotientReduction(N_Vector num, N_Vector denom)
   auto* privN = NVEC_VULKAN_PRIVATE(num);
   auto* privD = NVEC_VULKAN_PRIVATE(denom);
 
-  N_VCopyToDevice_Vulkan(num);
-  N_VCopyToDevice_Vulkan(denom);
+  EnsureTensor(num);
+  EnsureTensor(denom);
 
   const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(num));
 
@@ -1672,10 +1571,6 @@ static sunrealtype DispatchMinQuotientReduction(N_Vector num, N_Vector denom)
     std::memcpy(pushConstants.data(), &push, sizeof(Push));
 
     auto seq = privN->manager->sequence();
-    if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-    {
-      seq->record<kp::OpSyncDevice>(memObjects);
-    }
 
     auto algo = privN->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
                                           std::vector<uint32_t>{}, pushConstants);
@@ -1742,7 +1637,7 @@ static sunbooleantype DispatchInvTest(N_Vector x, N_Vector z)
   auto* privX = NVEC_VULKAN_PRIVATE(x);
   auto* privZ = NVEC_VULKAN_PRIVATE(z);
 
-  N_VCopyToDevice_Vulkan(x);
+  EnsureTensor(x);
   EnsureTensor(z);
 
   const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x));
@@ -1783,10 +1678,6 @@ static sunbooleantype DispatchInvTest(N_Vector x, N_Vector z)
     std::memcpy(pushConstants.data(), &push, sizeof(Push));
 
     auto seq = privX->manager->sequence();
-    if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-    {
-      seq->record<kp::OpSyncDevice>(memObjects);
-    }
 
     auto algo = privX->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
                                           std::vector<uint32_t>{}, pushConstants);
@@ -1830,27 +1721,7 @@ static sunbooleantype DispatchInvTest(N_Vector x, N_Vector z)
     seq->eval();
   }
 
-  if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-  {
-    auto seq = privZ->manager->sequence();
-    seq->record<kp::OpSyncLocal>(
-      {std::static_pointer_cast<kp::Memory>(privZ->device_data)});
-    seq->eval();
-
-    nvvulkanrealtype* from_shader = privZ->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privZ->device_data->size()},
-                                       HostData(z));
-    privZ->device_needs_update = false;
-    privZ->host_needs_update   = false;
-  }
-  else
-  {
-    nvvulkanrealtype* from_shader = privZ->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privZ->device_data->size()},
-                                       HostData(z));
-    privZ->device_needs_update = false;
-    privZ->host_needs_update   = false;
-  }
+  N_VMarkHostNeedsUpdate_Vulkan(z);
   uint32_t hasZero = resultTensor->data<uint32_t>()[0];
   return hasZero ? SUNFALSE : SUNTRUE;
 }
@@ -1862,8 +1733,8 @@ static sunbooleantype DispatchConstrMask(N_Vector c, N_Vector x, N_Vector m)
   auto* privX = NVEC_VULKAN_PRIVATE(x);
   auto* privM = NVEC_VULKAN_PRIVATE(m);
 
-  N_VCopyToDevice_Vulkan(c);
-  N_VCopyToDevice_Vulkan(x);
+  EnsureTensor(c);
+  EnsureTensor(x);
   EnsureTensor(m);
 
   const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x));
@@ -1904,10 +1775,6 @@ static sunbooleantype DispatchConstrMask(N_Vector c, N_Vector x, N_Vector m)
     std::memcpy(pushConstants.data(), &push, sizeof(Push));
 
     auto seq = privX->manager->sequence();
-    if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-    {
-      seq->record<kp::OpSyncDevice>(memObjects);
-    }
 
     auto algo = privX->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
                                           std::vector<uint32_t>{}, pushConstants);
@@ -1951,27 +1818,7 @@ static sunbooleantype DispatchConstrMask(N_Vector c, N_Vector x, N_Vector m)
     seq->eval();
   }
 
-  if (tensor_memory_type == kp::Memory::MemoryTypes::eDevice)
-  {
-    auto seq = privM->manager->sequence();
-    seq->record<kp::OpSyncLocal>(
-      {std::static_pointer_cast<kp::Memory>(privM->device_data)});
-    seq->eval();
-
-    nvvulkanrealtype* from_shader = privM->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privM->device_data->size()},
-                                       HostData(m));
-    privM->device_needs_update = false;
-    privM->host_needs_update   = false;
-  }
-  else
-  {
-    nvvulkanrealtype* from_shader = privM->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privM->device_data->size()},
-                                       HostData(m));
-    privM->device_needs_update = false;
-    privM->host_needs_update   = false;
-  }
+  N_VMarkHostNeedsUpdate_Vulkan(m);
   uint32_t hasViolation = resultTensor->data<uint32_t>()[0];
   return hasViolation ? SUNFALSE : SUNTRUE;
 }
@@ -1979,76 +1826,20 @@ static sunbooleantype DispatchConstrMask(N_Vector c, N_Vector x, N_Vector m)
 // GPU-accelerated scale-add (Z = c * X + Y)
 static void DispatchScaleAdd(sunrealtype c, N_Vector x, N_Vector y, N_Vector z)
 {
-  auto* privX = NVEC_VULKAN_PRIVATE(x);
-  auto* privY = NVEC_VULKAN_PRIVATE(y);
-  auto* privZ = NVEC_VULKAN_PRIVATE(z);
-
-  N_VCopyToDevice_Vulkan(x);
-  N_VCopyToDevice_Vulkan(y);
-  EnsureTensor(z);
-
-  const uint32_t n = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x));
-
-  const auto& spirv        = GetScaleAddSpirv();
-  auto* stream_policy      = NVEC_VULKAN_CONTENT(x)->stream_exec_policy;
-  const uint32_t numGroups = stream_policy->gridSize(n);
-
-  std::vector<std::shared_ptr<kp::Memory>> memObjects;
-  memObjects.push_back(privX->device_data);
-  memObjects.push_back(privY->device_data);
-  memObjects.push_back(privZ->device_data);
-
-  struct Push
-  {
-    uint32_t n;
-    float c;
-    uint32_t pad1;
-    uint32_t pad2;
-  };
-
-  Push push{n, static_cast<float>(c), 0, 0};
-
-  std::vector<uint8_t> pushConstants(sizeof(Push));
-  std::memcpy(pushConstants.data(), &push, sizeof(Push));
-
-  auto seq = privZ->manager->sequence();
-
-  auto algo = privZ->manager->algorithm(memObjects, spirv, {numGroups, 1, 1},
-                                        std::vector<uint32_t>{}, pushConstants);
-
-  if (!UsesSharedMemory(privZ)) { seq->record<kp::OpSyncDevice>(memObjects); }
-  seq->record<kp::OpAlgoDispatch>(algo);
-  if (!UsesSharedMemory(privZ))
-  {
-    seq->record<kp::OpSyncLocal>(
-      {std::static_pointer_cast<kp::Memory>(privZ->device_data)});
-  }
-  seq->eval();
-
-  if (!UsesSharedMemory(privZ))
-  {
-    nvvulkanrealtype* from_shader = privZ->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privZ->device_data->size()},
-                                       HostData(z));
-    privZ->device_needs_update = false;
-    privZ->host_needs_update   = false;
-  }
-  else
-  {
-    nvvulkanrealtype* from_shader = privZ->device_data->data<nvvulkanrealtype>();
-    FromShaderBuffer<nvvulkanrealtype>({from_shader, privZ->device_data->size()},
-                                       HostData(z));
-    privZ->device_needs_update = false;
-    privZ->host_needs_update   = false;
-  }
+  DispatchElementwise(ElementwiseOp::LinearSum, c, ONE, x, y, z);
 }
 
 // ---------------------------------------------------------------------------
-// NVECTOR creation / destruction
+// Constructors and destructors
 // ---------------------------------------------------------------------------
 
 N_Vector N_VNewEmpty_Vulkan(SUNContext sunctx)
 {
+  if (sizeof(sunrealtype) == sizeof(double) && !N_VSupportsDouble_Vulkan())
+  {
+    fprintf(stderr, "Vulkan N_Vector requires shaderFloat64 on this device\n");
+    return nullptr;
+  }
   N_Vector v = N_VNewEmpty(sunctx);
   if (v == NULL) { return NULL; }
 
@@ -2171,25 +1962,10 @@ N_Vector N_VMake_Vulkan(sunindextype length, sunrealtype* h_vdata,
   {
     auto* priv             = NVEC_VULKAN_PRIVATE(v);
     const auto memory_type = priv->tensor_memory_type;
-    if constexpr (kShaderFloatMatchesSunreal)
-    {
-      priv->device_data =
-        priv->manager->tensor(d_vdata, static_cast<uint32_t>(length),
-                              sizeof(nvvulkanrealtype),
-                              kp::Memory::dataType<nvvulkanrealtype>(),
-                              memory_type);
-    }
-    else
-    {
-      std::vector<nvvulkanrealtype> shader_init =
-        ToShaderBuffer<nvvulkanrealtype>(HostData(v));
-      priv->device_data =
-        priv->manager->tensor(shader_init.empty() ? nullptr : shader_init.data(),
-                              static_cast<uint32_t>(length),
-                              sizeof(nvvulkanrealtype),
-                              kp::Memory::dataType<nvvulkanrealtype>(),
-                              memory_type);
-    }
+    priv->device_data =
+      priv->manager->tensor(d_vdata, static_cast<uint32_t>(length),
+                            sizeof(sunrealtype),
+                            kp::Memory::dataType<sunrealtype>(), memory_type);
     NVEC_VULKAN_PRIVATE(v)->device_needs_update = false;
   }
 
@@ -2231,24 +2007,8 @@ N_Vector N_VClone_Vulkan(N_Vector w)
   N_Vector v = N_VCloneEmpty_Vulkan(w);
   if (v == NULL) { return NULL; }
 
-  // Deep copy: if source is a pointer, we must copy the data to v's vector
-  auto* priv_w = NVEC_VULKAN_PRIVATE(w);
-  if (std::holds_alternative<std::vector<sunrealtype>>(priv_w->host_data))
-  {
-    // Source is a vector - variant assignment does deep copy
-    NVEC_VULKAN_PRIVATE(v)->host_data = priv_w->host_data;
-  }
-  else
-  {
-    // Source is a pointer - allocate vector and copy data
-    NVEC_VULKAN_PRIVATE(v)->host_data =
-      std::vector<sunrealtype>(NVEC_VULKAN_LENGTH(w));
-    const auto hw = HostData(w);
-    auto hv       = HostData(v);
-    std::copy(hw.begin(), hw.end(), hv.begin());
-  }
-  N_VMarkDeviceNeedsUpdate_Vulkan(v);
-
+  NVEC_VULKAN_PRIVATE(v)->host_data =
+    std::vector<sunrealtype>(NVEC_VULKAN_LENGTH(w));
   return v;
 }
 
@@ -2340,12 +2100,63 @@ sunrealtype N_VWrmsNormMask_Vulkan(N_Vector x, N_Vector w, N_Vector id)
   return std::sqrt(sum / NVEC_VULKAN_LENGTH(x));
 }
 
-sunrealtype N_VMin_Vulkan(N_Vector x)
+static sunrealtype UnaryReduce(N_Vector x, bool minimum)
 {
-  N_VCopyFromDevice_Vulkan(x);
-  const auto hx = HostData(x);
-  return *std::min_element(hx.begin(), hx.end());
+  EnsureTensor(x);
+  static auto source = [](bool minimum)
+  {
+    std::string src = DotProdShaderSource();
+    auto replace    = [&](const std::string& from, const std::string& to)
+    {
+      size_t pos = 0;
+      while ((pos = src.find(from, pos)) != std::string::npos)
+      {
+        src.replace(pos, from.size(), to);
+        pos += to.size();
+      }
+    };
+    replace("sum += X[i] * Y[i]",
+            minimum ? "sum = min(sum, X[i])" : "sum += abs(X[i])");
+    replace("sum += X[i + LOCAL_SIZE_X] * Y[i + LOCAL_SIZE_X]",
+            minimum ? "sum = min(sum, X[i + LOCAL_SIZE_X])"
+                    : "sum += abs(X[i + LOCAL_SIZE_X])");
+    if (minimum)
+    {
+      replace("sum = (double)0.0L", "sum = (double)1.7976931348623157e308L");
+      replace("sdata[tid] += sdata[tid + stride]",
+              "sdata[tid] = min(sdata[tid], sdata[tid + stride])");
+    }
+    return CompileSlangToSpirv(src, "main", kLocalSizes);
+  };
+  static auto min_spv   = source(true);
+  static auto l1_spv    = source(false);
+  auto* priv            = NVEC_VULKAN_PRIVATE(x);
+  const uint32_t groups = 128;
+  auto result = priv->manager->tensor(nullptr, groups, sizeof(sunrealtype),
+                                      kp::Memory::dataType<sunrealtype>(),
+                                      priv->tensor_memory_type);
+
+  struct Push
+  {
+    uint32_t n, groups, p1, p2;
+  } push{static_cast<uint32_t>(NVEC_VULKAN_LENGTH(x)), groups, 0, 0};
+
+  auto algo =
+    priv->manager->algorithm({priv->device_data, priv->device_data, result},
+                             minimum ? min_spv : l1_spv, {groups, 1, 1},
+                             std::vector<uint32_t>{}, PushBytes(push));
+  auto seq = priv->manager->sequence();
+  seq->record<kp::OpAlgoDispatch>(algo);
+  if (!UsesSharedMemory(priv)) seq->record<kp::OpSyncLocal>({result});
+  seq->eval();
+  std::array<sunrealtype, groups> partial;
+  std::memcpy(partial.data(), result->rawData(), sizeof(partial));
+  sunrealtype answer = minimum ? SUN_BIG_REAL : ZERO;
+  for (auto v : partial) answer = minimum ? std::min(answer, v) : answer + v;
+  return answer;
 }
+
+sunrealtype N_VMin_Vulkan(N_Vector x) { return UnaryReduce(x, true); }
 
 sunrealtype N_VWL2Norm_Vulkan(N_Vector x, N_Vector w)
 {
@@ -2353,14 +2164,7 @@ sunrealtype N_VWL2Norm_Vulkan(N_Vector x, N_Vector w)
   return std::sqrt(sum);
 }
 
-sunrealtype N_VL1Norm_Vulkan(N_Vector x)
-{
-  N_VCopyFromDevice_Vulkan(x);
-  const auto hx   = HostData(x);
-  sunrealtype sum = ZERO;
-  for (auto v : hx) sum += std::abs(v);
-  return sum;
-}
+sunrealtype N_VL1Norm_Vulkan(N_Vector x) { return UnaryReduce(x, false); }
 
 void N_VCompare_Vulkan(sunrealtype c, N_Vector x, N_Vector z)
 {
@@ -2393,27 +2197,40 @@ SUNErrCode N_VLinearCombination_Vulkan(int nvec, sunrealtype* c, N_Vector* X,
 {
   if (nvec <= 0 || c == NULL || X == NULL) { return SUN_ERR_ARG_OUTOFRANGE; }
 
-  // nvec == 1: should have called N_VScale
-  if (nvec == 1)
+  if (nvec > 8)
   {
-    N_VScale_Vulkan(c[0], X[0], Z);
+    N_Vector tmp = N_VClone(Z);
+    if (!tmp) return SUN_ERR_MALLOC_FAIL;
+    N_VLinearCombination_Vulkan(8, c, X, tmp);
+    for (int j = 8; j < nvec; ++j)
+      N_VLinearSum_Vulkan(ONE, tmp, c[j], X[j], tmp);
+    N_VScale_Vulkan(ONE, tmp, Z);
+    N_VDestroy(tmp);
     return SUN_SUCCESS;
   }
 
-  // nvec == 2: should have called N_VLinearSum
-  if (nvec == 2)
+  struct Push
   {
-    N_VLinearSum_Vulkan(c[0], X[0], c[1], X[1], Z);
-    return SUN_SUCCESS;
+    double c[8];
+    uint32_t n, nvec, zIsX0, pad;
+  } push{};
+
+  push.n    = static_cast<uint32_t>(NVEC_VULKAN_LENGTH(Z));
+  push.nvec = nvec;
+  std::vector<std::shared_ptr<kp::Memory>> buffers;
+  for (int j = 0; j < 8; ++j)
+  {
+    auto v = X[j < nvec ? j : 0];
+    EnsureTensor(v);
+    buffers.push_back(NVEC_VULKAN_PRIVATE(v)->device_data);
+    if (j < nvec) push.c[j] = c[j];
   }
-
-  // For nvec > 2, use GPU-accelerated pairwise linear sums
-  // Z = c[0]*X[0] + c[1]*X[1]
-  N_VLinearSum_Vulkan(c[0], X[0], c[1], X[1], Z);
-
-  // Z += c[j]*X[j] for j = 2, ..., nvec-1
-  for (int j = 2; j < nvec; j++) { N_VLinearSum_Vulkan(ONE, Z, c[j], X[j], Z); }
-
+  EnsureTensor(Z);
+  buffers.push_back(NVEC_VULKAN_PRIVATE(Z)->device_data);
+  static const auto spirv = CompileSlangToSpirv(LinearCombShaderSource(),
+                                                "main", kLocalSizes);
+  RunCached(Z, spirv, buffers, {(push.n + 255) / 256, 1, 1}, PushBytes(push));
+  N_VMarkHostNeedsUpdate_Vulkan(Z);
   return SUN_SUCCESS;
 }
 
@@ -2475,70 +2292,9 @@ SUNErrCode N_VScaleAddMultiVectorArray_Vulkan(int nvec, int nsum,
 {
   if (nvec < 1 || nsum < 1) { return SUN_ERR_ARG_OUTOFRANGE; }
 
-  // Special case for nvec == 1
-  if (nvec == 1)
-  {
-    // Should have called N_VLinearSum
-    if (nsum == 1)
-    {
-      N_VLinearSum_Vulkan(a[0], X[0], ONE, Y[0][0], Z[0][0]);
-      return SUN_SUCCESS;
-    }
-
-    // Should have called N_VScaleAddMulti
-    // Build temporary arrays: YY[j] = Y[j][0], ZZ[j] = Z[j][0]
-    std::vector<N_Vector> YY(nsum), ZZ(nsum);
-    for (int j = 0; j < nsum; j++)
-    {
-      YY[j] = Y[j][0];
-      ZZ[j] = Z[j][0];
-    }
-    return N_VScaleAddMulti_Vulkan(nsum, a, X[0], YY.data(), ZZ.data());
-  }
-
-  // Special case for nsum == 1: should have called N_VLinearSumVectorArray
-  if (nsum == 1)
-  {
-    return N_VLinearSumVectorArray_Vulkan(nvec, a[0], X, ONE, Y[0], Z[0]);
-  }
-
-  // General case: compute multiple linear sums
-  sunindextype N = NVEC_VULKAN_LENGTH(X[0]);
-
-  // Y[i][j] += a[i] * x[j] when Y == Z (in-place)
-  if (Y == Z)
-  {
-    for (int i = 0; i < nvec; i++)
-    {
-      N_VCopyFromDevice_Vulkan(X[i]);
-      const auto hx = HostData(X[i]);
-      for (int j = 0; j < nsum; j++)
-      {
-        N_VCopyFromDevice_Vulkan(Y[j][i]);
-        EnsureHostDataLength(Y[j][i], N);
-        auto hy = HostData(Y[j][i]);
-        for (sunindextype k = 0; k < N; k++) { hy[k] += a[j] * hx[k]; }
-        N_VMarkDeviceNeedsUpdate_Vulkan(Y[j][i]);
-      }
-    }
-    return SUN_SUCCESS;
-  }
-
-  // Z[i][j] = a[i] * x[j] + y[i][j]
-  for (int i = 0; i < nvec; i++)
-  {
-    N_VCopyFromDevice_Vulkan(X[i]);
-    const auto hx = HostData(X[i]);
-    for (int j = 0; j < nsum; j++)
-    {
-      N_VCopyFromDevice_Vulkan(Y[j][i]);
-      EnsureHostDataLength(Z[j][i], N);
-      const auto hy = HostData(Y[j][i]);
-      auto hz       = HostData(Z[j][i]);
-      for (sunindextype k = 0; k < N; k++) { hz[k] = a[j] * hx[k] + hy[k]; }
-      N_VMarkDeviceNeedsUpdate_Vulkan(Z[j][i]);
-    }
-  }
+  for (int i = 0; i < nvec; ++i)
+    for (int j = 0; j < nsum; ++j)
+      N_VLinearSum_Vulkan(a[j], X[i], ONE, Y[j][i], Z[j][i]);
   return SUN_SUCCESS;
 }
 
@@ -2548,100 +2304,12 @@ SUNErrCode N_VLinearCombinationVectorArray_Vulkan(int nvec, int nsum,
 {
   if (nvec < 1 || nsum < 1) { return SUN_ERR_ARG_OUTOFRANGE; }
 
-  // Special case for nvec == 1
-  if (nvec == 1)
+  std::vector<N_Vector> inputs(nsum);
+  for (int j = 0; j < nvec; ++j)
   {
-    // Should have called N_VScale
-    if (nsum == 1)
-    {
-      N_VScale_Vulkan(c[0], X[0][0], Z[0]);
-      return SUN_SUCCESS;
-    }
-
-    // Should have called N_VLinearSum
-    if (nsum == 2)
-    {
-      N_VLinearSum_Vulkan(c[0], X[0][0], c[1], X[1][0], Z[0]);
-      return SUN_SUCCESS;
-    }
-
-    // Should have called N_VLinearCombination
-    // Build temporary array: Y[i] = X[i][0]
-    std::vector<N_Vector> Y(nsum);
-    for (int i = 0; i < nsum; i++) { Y[i] = X[i][0]; }
-    return N_VLinearCombination_Vulkan(nsum, c, Y.data(), Z[0]);
-  }
-
-  // Special case for nsum == 1: should have called N_VScaleVectorArray
-  if (nsum == 1)
-  {
-    std::vector<sunrealtype> ctmp(nvec, c[0]);
-    return N_VScaleVectorArray_Vulkan(nvec, ctmp.data(), X[0], Z);
-  }
-
-  // Special case for nsum == 2: should have called N_VLinearSumVectorArray
-  if (nsum == 2)
-  {
-    return N_VLinearSumVectorArray_Vulkan(nvec, c[0], X[0], c[1], X[1], Z);
-  }
-
-  // General case: compute linear combination
-  sunindextype N = NVEC_VULKAN_LENGTH(Z[0]);
-
-  // X[0][j] += c[i]*X[i][j], i = 1,...,nsum-1 when X[0] == Z and c[0] == 1
-  if ((X[0] == Z) && (c[0] == ONE))
-  {
-    for (int j = 0; j < nvec; j++)
-    {
-      N_VCopyFromDevice_Vulkan(Z[j]);
-      EnsureHostDataLength(Z[j], N);
-      auto hz = HostData(Z[j]);
-      for (int i = 1; i < nsum; i++)
-      {
-        N_VCopyFromDevice_Vulkan(X[i][j]);
-        const auto hx = HostData(X[i][j]);
-        for (sunindextype k = 0; k < N; k++) { hz[k] += c[i] * hx[k]; }
-      }
-      N_VMarkDeviceNeedsUpdate_Vulkan(Z[j]);
-    }
-    return SUN_SUCCESS;
-  }
-
-  // X[0][j] = c[0] * X[0][j] + sum{ c[i] * X[i][j] }, i = 1,...,nsum-1
-  if (X[0] == Z)
-  {
-    for (int j = 0; j < nvec; j++)
-    {
-      N_VCopyFromDevice_Vulkan(Z[j]);
-      EnsureHostDataLength(Z[j], N);
-      auto hz = HostData(Z[j]);
-      for (sunindextype k = 0; k < N; k++) { hz[k] *= c[0]; }
-      for (int i = 1; i < nsum; i++)
-      {
-        N_VCopyFromDevice_Vulkan(X[i][j]);
-        const auto hx = HostData(X[i][j]);
-        for (sunindextype k = 0; k < N; k++) { hz[k] += c[i] * hx[k]; }
-      }
-      N_VMarkDeviceNeedsUpdate_Vulkan(Z[j]);
-    }
-    return SUN_SUCCESS;
-  }
-
-  // Z[j] = sum{ c[i] * X[i][j] }, i = 0,...,nsum-1
-  for (int j = 0; j < nvec; j++)
-  {
-    N_VCopyFromDevice_Vulkan(X[0][j]);
-    EnsureHostDataLength(Z[j], N);
-    const auto hx0 = HostData(X[0][j]);
-    auto hz        = HostData(Z[j]);
-    for (sunindextype k = 0; k < N; k++) { hz[k] = c[0] * hx0[k]; }
-    for (int i = 1; i < nsum; i++)
-    {
-      N_VCopyFromDevice_Vulkan(X[i][j]);
-      const auto hx = HostData(X[i][j]);
-      for (sunindextype k = 0; k < N; k++) { hz[k] += c[i] * hx[k]; }
-    }
-    N_VMarkDeviceNeedsUpdate_Vulkan(Z[j]);
+    for (int i = 0; i < nsum; ++i) inputs[i] = X[i][j];
+    auto code = N_VLinearCombination_Vulkan(nsum, c, inputs.data(), Z[j]);
+    if (code != SUN_SUCCESS) return code;
   }
   return SUN_SUCCESS;
 }
@@ -2701,6 +2369,7 @@ SUNErrCode N_VBufUnpack_Vulkan(N_Vector x, void* buf)
   auto hx = HostData(x);
   std::memcpy(hx.data(), buf, hx.size() * sizeof(sunrealtype));
   N_VMarkDeviceNeedsUpdate_Vulkan(x);
+  N_VCopyToDevice_Vulkan(x);
 
   return SUN_SUCCESS;
 }
@@ -2781,4 +2450,71 @@ SUNErrCode N_VEnableLinearCombinationVectorArray_Vulkan(N_Vector /*v*/,
                                                         sunbooleantype /*tf*/)
 {
   return SUN_SUCCESS;
+}
+
+struct _N_VulkanKernel
+{
+  std::vector<uint32_t> words;
+};
+
+int N_VSupportsDouble_Vulkan(void)
+{
+  try
+  {
+    return SUNDIALS_VK_GetManager()->supportsShaderFloat64();
+  }
+  catch (const std::exception& e)
+  {
+    fprintf(stderr, "Vulkan: %s\n", e.what());
+    return 0;
+  }
+}
+
+N_VulkanKernel N_VKernelCreate_Vulkan(const uint32_t* words, size_t count)
+{
+  if (!words || !count) return nullptr;
+  try
+  {
+    return new _N_VulkanKernel{{words, words + count}};
+  }
+  catch (...)
+  {
+    return nullptr;
+  }
+}
+
+void N_VKernelDestroy_Vulkan(N_VulkanKernel kernel) { delete kernel; }
+
+int N_VKernelRun_Vulkan(N_VulkanKernel kernel, int count, N_Vector* vectors,
+                        const uint32_t* groups, const void* push,
+                        size_t push_size, uint64_t written_mask)
+{
+  if (!kernel || count <= 0 || count > 64 || !vectors || !groups ||
+      (push_size && !push))
+    return -1;
+  try
+  {
+    std::vector<std::shared_ptr<kp::Memory>> buffers;
+    int owner = 0;
+    for (int i = 0; i < count; ++i)
+    {
+      if (!vectors[i]) return -1;
+      EnsureTensor(vectors[i]);
+      buffers.push_back(NVEC_VULKAN_PRIVATE(vectors[i])->device_data);
+      if (written_mask & (uint64_t(1) << i)) owner = i;
+    }
+    std::vector<uint8_t> bytes(push_size);
+    if (push_size) std::memcpy(bytes.data(), push, push_size);
+    RunCached(vectors[owner], kernel->words, buffers,
+              {groups[0], groups[1], groups[2]}, bytes);
+    for (int i = 0; i < count; ++i)
+      if (written_mask & (uint64_t(1) << i))
+        N_VMarkHostNeedsUpdate_Vulkan(vectors[i]);
+    return 0;
+  }
+  catch (const std::exception& e)
+  {
+    fprintf(stderr, "Vulkan kernel: %s\n", e.what());
+    return -1;
+  }
 }

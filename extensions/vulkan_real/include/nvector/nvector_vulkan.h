@@ -25,7 +25,21 @@ typedef void* SUNVulkanExecPolicyPtr;
 
 #endif
 
-typedef float nvvulkanrealtype;
+typedef sunrealtype nvvulkanrealtype;
+
+/* Explicit host/device copies are required. Operations never synchronize mirrors.
+ * Kernels and vector operations use a single synchronous compute queue. */
+typedef struct _N_VulkanKernel* N_VulkanKernel;
+SUNDIALS_EXPORT int N_VSupportsDouble_Vulkan(void);
+SUNDIALS_EXPORT N_VulkanKernel N_VKernelCreate_Vulkan(const uint32_t* words,
+                                                      size_t count);
+SUNDIALS_EXPORT void N_VKernelDestroy_Vulkan(N_VulkanKernel kernel);
+/* Bindings in descriptor order; bit i marks a written binding. Push bytes must
+ * match the SPIR-V layout. Vectors must be uploaded before their first read. */
+SUNDIALS_EXPORT int N_VKernelRun_Vulkan(N_VulkanKernel kernel, int count,
+                                        N_Vector* vectors,
+                                        const uint32_t* groups, const void* push,
+                                        size_t push_size, uint64_t written_mask);
 
 struct _N_VectorContent_Vulkan
 {
