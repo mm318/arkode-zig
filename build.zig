@@ -65,6 +65,50 @@ fn sundials_add_compile_options(
     }
 }
 
+const vulkan_vector_shaders = [_][]const u8{
+    "abs_sum_reduce",   "constr_mask",      "dot_prod",        "elementwise",
+    "final_max_reduce", "final_min_reduce", "final_or_reduce", "final_sum_reduce",
+    "inv_test",         "linear_comb",      "max_norm",        "min_quotient",
+    "min_reduce",       "wsqr_sum",
+};
+
+/// Compiles the Vulkan vector shaders to SPIR-V and links them into `module` as
+/// `nvector_vulkan_<name>_spv` word arrays, so slangc is only needed at build time.
+/// The workgroup size must match kLocalSizes, which nvector_vulkan.cpp asserts.
+fn addVulkanVectorShaders(b: *std.Build, module: *std.Build.Module) void {
+    const generated = b.addWriteFiles();
+    var exports: std.ArrayList(u8) = .empty;
+    exports.appendSlice(b.allocator,
+        \\fn words(comptime bytes: []const u8) [bytes.len / 4]u32 {
+        \\    if (bytes.len % 4 != 0) @compileError("SPIR-V is a sequence of 32-bit words");
+        \\    return @bitCast(bytes[0..bytes.len].*);
+        \\}
+        \\
+    ) catch @panic("OOM");
+    for (vulkan_vector_shaders) |name| {
+        const slangc = b.addSystemCommand(&.{ "slangc", "-target", "spirv", "-profile", "cs_6_2", "-entry", "main" });
+        slangc.addArgs(&.{ "-DLOCAL_SIZE_X=256", "-DLOCAL_SIZE_Y=1", "-DLOCAL_SIZE_Z=1" });
+        slangc.addFileArg(b.path(b.fmt("extensions/vulkan_real/src/nvector/vulkan/shaders/{s}.slang", .{name})));
+        slangc.addArg("-o");
+        const spv_name = b.fmt("{s}.spv", .{name});
+        _ = generated.addCopyFile(slangc.addOutputFileArg(spv_name), spv_name);
+        exports.print(b.allocator,
+            \\export const nvector_vulkan_{0s}_spv = words(@embedFile("{0s}.spv"));
+            \\export const nvector_vulkan_{0s}_spv_words: usize = nvector_vulkan_{0s}_spv.len;
+            \\
+        , .{name}) catch @panic("OOM");
+    }
+    const shaders = b.addObject(.{
+        .name = "nvector_vulkan_shaders",
+        .root_module = b.createModule(.{
+            .root_source_file = generated.add("nvector_vulkan_shaders.zig", exports.items),
+            .target = module.resolved_target,
+            .optimize = module.optimize,
+        }),
+    });
+    module.addObject(shaders);
+}
+
 fn sundials_add_library(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -91,6 +135,9 @@ fn sundials_add_library(
         );
         const kompute_lib = kompute_dep.artifact("kompute");
         lib.root_module.linkLibrary(kompute_lib);
+    }
+    if (std.mem.eql(u8, name, "sundials_nvecvulkan")) {
+        addVulkanVectorShaders(b, lib.root_module);
     }
     if (std.mem.indexOf(u8, name, "pthread")) |_| {
         lib.root_module.linkSystemLibrary("pthread", .{});

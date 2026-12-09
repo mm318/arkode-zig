@@ -50,8 +50,10 @@ for a callback that runs only after successful steps.
 ## Installation ##
 
 Requires Zig 0.17.1, Slang's `slangc` shader compiler on `PATH`, and Vulkan
-development headers and loader. Dependencies are fetched from the source
-archives pinned by commit and package hash in `build.zig.zon`.
+development headers and loader. `slangc` is only needed to build: the Vulkan
+vector's shaders are compiled to SPIR-V and embedded in the library.
+Dependencies are fetched from the source archives pinned by commit and package
+hash in `build.zig.zon`.
 
 Build with `zig build -Doptimize=safe`. The `examples`, `test`, `benchmarks`, and
 `cdb` steps run examples, tests, benchmarks, and generate `compile_commands.json`,
@@ -180,7 +182,7 @@ requires a device with the `shaderFloat64` feature enabled and 256-thread
 compute workgroups. Vector length is limited by the device's
 `maxStorageBufferRange` and by Kompute's 32-bit buffer sizes (at most
 536,870,911 entries); longer vectors are rejected with
-`SUN_ERR_ARG_OUTOFRANGE`. Vulkan, Kompute and `slangc` failures inside an
+`SUN_ERR_ARG_OUTOFRANGE`. Vulkan and Kompute failures inside an
 operation are reported as `SUN_ERR_EXT_FAIL` through the context's error
 handler; reductions then return NaN, tests return `SUNFALSE`, and constructors
 return `NULL`. Failures while Kompute builds a pipeline or fence still

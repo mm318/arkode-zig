@@ -33,8 +33,9 @@
 
 #include "test_nvector.h"
 
-/* Compile a Slang compute shader to SPIR-V with slangc (needed on PATH for the
- * built-in vector shaders as well). Returns no words on failure. */
+/* Compile a Slang compute shader to SPIR-V with slangc, which must be on PATH
+ * for these test kernels (the built-in vector shaders are compiled at build
+ * time). Returns no words on failure. */
 static std::vector<uint32_t> CompileKernel(const std::string& source)
 {
   namespace fs       = std::filesystem;
