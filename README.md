@@ -49,9 +49,11 @@ for a callback that runs only after successful steps.
 
 ## Installation ##
 
-Requires Zig 0.17.1, Slang's `slangc` shader compiler on `PATH`, and Vulkan
-development headers and loader. Dependencies are fetched from the source
-archives pinned by commit and package hash in `build.zig.zon`.
+Building requires Zig 0.17.1, Slang's `slangc` shader compiler on `PATH`, and
+Vulkan development headers and loader. Shaders are compiled and embedded in
+the binaries during the build; `slangc` is not required at runtime.
+Dependencies are fetched from the source archives pinned by commit and
+package hash in `build.zig.zon`.
 
 Build with `zig build -Doptimize=safe`. The `examples`, `test`, `benchmarks`, and
 `cdb` steps run examples, tests, benchmarks, and generate `compile_commands.json`,
@@ -180,7 +182,7 @@ requires a device with the `shaderFloat64` feature enabled and 256-thread
 compute workgroups. Vector length is limited by the device's
 `maxStorageBufferRange` and by Kompute's 32-bit buffer sizes (at most
 536,870,911 entries); longer vectors are rejected with
-`SUN_ERR_ARG_OUTOFRANGE`. Vulkan, Kompute and `slangc` failures inside an
+`SUN_ERR_ARG_OUTOFRANGE`. Vulkan and Kompute failures inside an
 operation are reported as `SUN_ERR_EXT_FAIL` through the context's error
 handler; reductions then return NaN, tests return `SUNFALSE`, and constructors
 return `NULL`. Failures while Kompute builds a pipeline or fence still
@@ -216,15 +218,17 @@ mask marks stale host mirrors. The caller supplies group counts and push bytes
 matching the shader; push bytes must be a multiple of 4 and group counts must
 be within the device limits, otherwise the run returns -1. Destroying a kernel
 also releases the pipelines vectors cached for it.
-All operations submit synchronously on the shared compute queue. Slang must be
-on `PATH` for built-in vector shaders.
+All operations submit synchronously on the shared compute queue. Built-in
+vector shaders are compiled from Slang and embedded during the build.
 
 The Vulkan tests and benchmark need a Vulkan device, so they are not part of
 `zig build test` or `zig build benchmarks`. `zig build test-vulkan` runs the
 vector tests at lengths 257, 10000 and 131073 (lengths that are not multiples
 of the workgroup size), and again at 257 and 131073 with
 `NVECTOR_VULKAN_MEMORY=device`, including explicit-copy, wide-combination,
-cache-retirement and application-kernel checks; CI runs it on Mesa's lavapipe
-CPU device. `zig build` compiles the benchmark, so CI builds it too.
+cache-retirement and application-kernel checks. These tests run with `PATH`
+set to a nonexistent directory to check that no runtime shader compiler is
+needed; CI runs them on
+Mesa's lavapipe CPU device. `zig build` compiles the benchmark, so CI builds it too.
 `zig build benchmark-vulkan -Doptimize=fast` compares warmed resident
 five-vector combinations with serial at 4,096,000 entries.

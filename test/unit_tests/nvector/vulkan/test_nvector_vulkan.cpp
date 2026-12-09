@@ -19,45 +19,18 @@
  * -----------------------------------------------------------------*/
 
 #include <cmath>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
+#include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string>
 #include <sundials_arkode_vulkan.h>
-#include <unistd.h>
 #include <vector>
 
 #include "test_nvector.h"
 
-/* Compile a Slang compute shader to SPIR-V with slangc (needed on PATH for the
- * built-in vector shaders as well). Returns no words on failure. */
-static std::vector<uint32_t> CompileKernel(const std::string& source)
-{
-  namespace fs       = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() /
-                       ("test-nvector-vulkan-" + std::to_string(getpid()));
-  fs::create_directories(dir);
-  std::ofstream(dir / "kernel.slang") << source;
-  const std::string cmd =
-    "slangc -target spirv -profile cs_6_2 -entry main -o " +
-    (dir / "kernel.spv").string() + " " + (dir / "kernel.slang").string();
-  std::vector<uint32_t> words;
-  if (std::system(cmd.c_str()) == 0)
-  {
-    std::ifstream in(dir / "kernel.spv", std::ios::binary);
-    std::vector<char> bytes((std::istreambuf_iterator<char>(in)),
-                            std::istreambuf_iterator<char>());
-    words.resize(bytes.size() / sizeof(uint32_t));
-    std::memcpy(words.data(), bytes.data(), words.size() * sizeof(uint32_t));
-  }
-  std::error_code ec;
-  fs::remove_all(dir, ec);
-  return words;
-}
+#include "increment_spirv.h"
 
 /* ----------------------------------------------------------------------
  * Main NVector Testing Routine
@@ -377,24 +350,17 @@ int main(int argc, char* argv[])
   /* An application kernel runs, and kernels that are created, run and
    * destroyed repeatedly do not accumulate cache entries. */
   {
-    const std::vector<uint32_t> words = CompileKernel(R"(
-struct Params { uint n; uint pad; };
-[[vk::push_constant]] ConstantBuffer<Params> params;
-[[vk::binding(0,0)]] RWStructuredBuffer<double> X;
-[numthreads(256, 1, 1)]
-void main(uint3 dtid : SV_DispatchThreadID)
-{
-    if (dtid.x < params.n) X[dtid.x] = X[dtid.x] + 1.0L;
-}
-)");
+    const std::vector<uint32_t> words(
+      std::begin(nvector_vulkan_increment_spirv),
+      std::end(nvector_vulkan_increment_spirv));
     N_Vector bindings[1]              = {Z};
     const uint32_t groups[3] = {static_cast<uint32_t>((length + 255) / 256), 1,
                                 1};
     const uint32_t push[2]   = {static_cast<uint32_t>(length), 0};
     N_VConst_Vulkan(ZERO, Z);
     const int baseline = N_VGetNumCachedDispatches_Vulkan(Z);
-    int failedRuns     = words.empty() ? 1 : 0;
-    for (int cycle = 0; cycle < 5 && !words.empty(); ++cycle)
+    int failedRuns     = 0;
+    for (int cycle = 0; cycle < 5; ++cycle)
     {
       N_VulkanKernel kernel = N_VKernelCreate_Vulkan(words.data(), words.size());
       if (!kernel || N_VKernelRun_Vulkan(kernel, 1, bindings, groups, push,
@@ -422,18 +388,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
    * block). Each size needs its own cached pipeline; the third run replays
    * the first one. */
   {
-    const std::vector<uint32_t> words = CompileKernel(R"(
-struct Params { uint n; uint pad; };
-[[vk::push_constant]] ConstantBuffer<Params> params;
-[[vk::binding(0,0)]] RWStructuredBuffer<double> X;
-[numthreads(256, 1, 1)]
-void main(uint3 dtid : SV_DispatchThreadID)
-{
-    if (dtid.x < params.n) X[dtid.x] = X[dtid.x] + 1.0L;
-}
-)");
-    N_VulkanKernel kernel =
-      words.empty() ? NULL : N_VKernelCreate_Vulkan(words.data(), words.size());
+    const std::vector<uint32_t> words(
+      std::begin(nvector_vulkan_increment_spirv),
+      std::end(nvector_vulkan_increment_spirv));
+    N_VulkanKernel kernel = N_VKernelCreate_Vulkan(words.data(), words.size());
     N_Vector bindings[1]     = {Z};
     const uint32_t groups[3] = {static_cast<uint32_t>((length + 255) / 256), 1,
                                 1};

@@ -34,6 +34,34 @@ const SundialsFeatures = struct {
     with_lapack: bool,
 };
 
+fn add_vulkan_shader(
+    b: *std.Build,
+    module: *std.Build.Module,
+    name: []const u8,
+    source: []const u8,
+) void {
+    const compile = b.addSystemCommand(&.{
+        "slangc",
+        "-target",
+        "spirv",
+        "-profile",
+        "cs_6_2",
+        "-entry",
+        "main",
+        "-DLOCAL_SIZE_X=256",
+        "-DLOCAL_SIZE_Y=1",
+        "-DLOCAL_SIZE_Z=1",
+        "-source-embed-style",
+        "u32",
+        "-source-embed-name",
+        b.fmt("nvector_vulkan_{s}_spirv", .{name}),
+    });
+    compile.addFileArg(b.path(source));
+    compile.addArg("-o");
+    const header = compile.addOutputFileArg(b.fmt("{s}_spirv.h", .{name}));
+    module.addIncludePath(header.dirname());
+}
+
 fn sundials_add_compile_options(
     b: *std.Build,
     target: *std.Build.Step.Compile,
@@ -552,6 +580,31 @@ pub fn build(b: *std.Build) !void {
             sundials_lib.src_files,
             config_header,
         );
+        if (std.mem.eql(u8, sundials_lib.name, "sundials_nvecvulkan")) {
+            for ([_][]const u8{
+                "elementwise",
+                "dot_prod",
+                "max_norm",
+                "wsqr_sum",
+                "min_quotient",
+                "inv_test",
+                "constr_mask",
+                "linear_comb",
+                "min_reduce",
+                "abs_sum_reduce",
+                "final_max_reduce",
+                "final_min_reduce",
+                "final_sum_reduce",
+                "final_or_reduce",
+            }) |name| {
+                add_vulkan_shader(
+                    b,
+                    lib.root_module,
+                    name,
+                    b.fmt("extensions/vulkan_real/src/nvector/vulkan/shaders/{s}.slang", .{name}),
+                );
+            }
+        }
         sundials_targets.append(b.allocator, lib) catch @panic("OOM");
     }
 
@@ -1980,10 +2033,19 @@ fn build_unit_tests(
         sundials_exes.append(b.allocator, exe) catch @panic("OOM");
 
         if (std.mem.eql(u8, unit_test.build_info.name, "test_nvector_vulkan")) {
+            add_vulkan_shader(
+                b,
+                exe.root_module,
+                "increment",
+                "test/unit_tests/nvector/vulkan/shaders/increment.slang",
+            );
             const test_vulkan = b.step("test-vulkan", "Run the Vulkan vector tests (needs a Vulkan device with shaderFloat64)");
             for ([_][]const u8{ "257", "10000", "131073" }) |length| {
                 const gpu_test = b.addRunArtifact(exe);
                 gpu_test.addArgs(&.{ length, "0" });
+                // Shader compilation must happen during the build, never at runtime.
+                // (An empty PATH would still search the current directory.)
+                gpu_test.setEnvironmentVariable("PATH", "/nonexistent");
                 test_vulkan.dependOn(&gpu_test.step);
             }
             // Device-local buffers with staging copies, which GPUs with host-visible
@@ -1991,6 +2053,7 @@ fn build_unit_tests(
             for ([_][]const u8{ "257", "131073" }) |length| {
                 const staged_test = b.addRunArtifact(exe);
                 staged_test.addArgs(&.{ length, "0" });
+                staged_test.setEnvironmentVariable("PATH", "/nonexistent");
                 staged_test.setEnvironmentVariable("NVECTOR_VULKAN_MEMORY", "device");
                 test_vulkan.dependOn(&staged_test.step);
             }
